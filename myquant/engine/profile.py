@@ -70,6 +70,7 @@ class AStockETFProfile:
     已知近似（待 B-04 资产分类后收紧）：
     * 涨跌幅限制默认 10%，创业板/科创板相关按 20% —— 目前只能靠 override 传入，
       因为逐日、逐标的的限幅规则尚未入库。
+    * T+0/T+1 由 ``settlement_lags`` 按代码配置；缺省按股票 ETF 的 T+1。
     * 费用按「万 0.5、免最低 5 元、ETF 免印花税、无过户费」计。
     """
 
@@ -78,27 +79,41 @@ class AStockETFProfile:
     def __init__(self, price_ticks: Mapping[str, float] | None = None,
                  limit_pct: Mapping[str, float] | None = None,
                  trading_days: Sequence[int] | None = None,
-                 commission_bp: float = 0.5) -> None:
+                 commission_bp: float = 0.5,
+                 settlement_lags: Mapping[str, int] | None = None) -> None:
         self._ticks = dict(price_ticks or {})
         self._limits = dict(limit_pct or {})
         self._days = set(trading_days) if trading_days is not None else None
         self._commission = commission_bp / 10000.0
+        self._settlement_lags = {str(code): int(lag)
+                                 for code, lag in (settlement_lags or {}).items()}
 
     @classmethod
     def from_instruments(cls, instruments, trading_days=None,
-                         commission_bp: float = 0.5) -> "AStockETFProfile":
+                         commission_bp: float = 0.5,
+                         settlement_lags: Mapping[str, int] | None = None) -> "AStockETFProfile":
         """从 meta/instruments 构造：带上真实的 price_tick 与涨跌停限幅。
 
         限幅来自官方「涨停价/昨收−1」，分 10% 与 20% 两档（科创/创业板相关 ETF）。
+        可选的 ``settlement_lag`` 列用于区分 T+1 股票 ETF 与 T+0 的债券/黄金/
+        跨境/货币/商品期货 ETF；缺省仍按 T+1。
         """
         ticks = dict(zip(instruments["code"], instruments["price_tick"]))
         limits = dict(zip(instruments["code"], instruments["limit_pct"]))
+        lags = {str(code): int(lag) for code, lag in (settlement_lags or {}).items()}
+        if "settlement_lag" in instruments.columns:
+            for code, lag in zip(instruments["code"], instruments["settlement_lag"]):
+                try:
+                    lags[str(code)] = int(lag)
+                except (TypeError, ValueError):
+                    continue
         return cls(price_ticks=ticks, limit_pct=limits,
-                   trading_days=trading_days, commission_bp=commission_bp)
+                   trading_days=trading_days, commission_bp=commission_bp,
+                   settlement_lags=lags)
 
     # -- 结算 --
     def settlement_lag(self, code: str) -> int:
-        return 1                      # ← T+1 就这行
+        return self._settlement_lags.get(code, 1)
 
     # -- 交易单位 --
     def lot_size(self, code: str) -> int:
@@ -111,8 +126,13 @@ class AStockETFProfile:
     def price_limits(self, code: str, prev_close: float) -> tuple[float | None, float | None]:
         pct = float(self._limits.get(code, 0.10))
         tick = self.price_tick(code)
-        hi = _round_down(prev_close * (1 + pct), tick)
-        lo = _round_up(prev_close * (1 - pct), tick)
+        hi = _round_to_tick(prev_close * (1 + pct), tick)
+        lo = _round_to_tick(prev_close * (1 - pct), tick)
+        # 交易所规则：若限价与前收盘价之差不足一个最小变动单位，取 ±1 tick。
+        if hi - prev_close < tick - 1e-9:
+            hi = round(prev_close + tick, 10)
+        if prev_close - lo < tick - 1e-9:
+            lo = round(prev_close - tick, 10)
         return lo, hi
 
     # -- 时段 / 日历 --
@@ -168,20 +188,9 @@ class T0PaperProfile:
 
 
 # ---------------------------------------------------------------------------
-def _snap(px: float, tick: float) -> float:
-    """先吸附到最近的 tick 整数倍，消除浮点误差。
-
-    没有这一步：4.0 × 0.9 = 3.6000000000000005，除以 0.001 得 3600.0000000000005，
-    向上取整会多出一个 tick，跌停价被算成 3.601。
-    """
+def _round_to_tick(px: float, tick: float) -> float:
+    """Round to the nearest tick (四舍五入), including exact half ticks."""
+    if tick <= 0:
+        return px
     n = px / tick
-    r = round(n)
-    return r if abs(n - r) < 1e-6 else n
-
-
-def _round_up(px: float, tick: float) -> float:
-    return round(float(math.ceil(_snap(px, tick))) * tick, 10)
-
-
-def _round_down(px: float, tick: float) -> float:
-    return round(float(math.floor(_snap(px, tick))) * tick, 10)
+    return round(float(math.floor(n + 0.5 + 1e-9)) * tick, 10)

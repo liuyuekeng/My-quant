@@ -37,16 +37,17 @@ class MAStrategy:
         return {self.code: 1.0} if w[-self.fast:].mean() > w[-self.slow:].mean() else {}
 
 
-def _ctx():
+def _ctx(snapshot=None):
     from myquant.data import DataContext
-    return DataContext.open()
+    return DataContext.open_snapshot(snapshot) if snapshot else DataContext.open()
 
 
 def _driver(ctx, cash=1_000_000.0):
     from myquant.engine import AStockETFProfile
     from myquant.engine.cost import CostModel
     from myquant.engine.drivers import DailyDriver
-    prof = AStockETFProfile(trading_days=ctx.calendar())
+    prof = AStockETFProfile.from_instruments(ctx.instruments(),
+                                             trading_days=ctx.calendar())
     return DailyDriver(ctx, prof, CostModel(spread_ticks=0.5, slippage_ticks=0.5),
                        cash=cash, fill_price="open")
 
@@ -71,9 +72,10 @@ def cmd_run(args) -> int:
     from myquant.metrics.report import write as write_report
     from myquant.metrics.trades import round_trips, trade_stats
     from myquant.metrics.performance import summary
+    from myquant.validation.registry import config_hash
     from myquant import runs
 
-    ctx = _ctx()
+    ctx = _ctx(args.snapshot)
     if args.fast >= args.slow:
         print(f"参数非法：fast({args.fast}) 必须小于 slow({args.slow})", file=sys.stderr)
         return 2
@@ -85,10 +87,17 @@ def cmd_run(args) -> int:
     trips = round_trips(res.fills)
     ts = trade_stats(trips)
     run_id = args.run_id or runs.new_run_id()
+    config = {"strategy": "ma", "code": args.code, "fast": args.fast,
+              "slow": args.slow, "start": args.start, "end": args.end,
+              "cash": args.cash, "snapshot": ctx.snapshot_id}
     meta = {"strategy": f"ma{args.fast}/{args.slow} {args.code}",
             "code": args.code, "start": args.start, "end": args.end,
             "fast": args.fast, "slow": args.slow, "cash": args.cash,
+            "data_root": str(ctx.root), "snapshot": ctx.snapshot_id,
+            "config": config, "config_hash": config_hash(config),
+            "commit": runs.git_commit(),
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
             "metrics": {k: float(v) for k, v in m.items() if isinstance(v, (int, float))},
             "trades": {k: (float(v) if isinstance(v, (int, float)) else v) for k, v in ts.items()}}
     d = runs.save(run_id, eq, res.fills, meta)
@@ -118,8 +127,9 @@ def cmd_scan(args) -> int:
     from myquant.validation import (deflated_sharpe, probability_of_backtest_overfitting)
     from myquant.validation.registry import TrialRegistry
 
-    ctx = _ctx()
-    prof = AStockETFProfile(trading_days=ctx.calendar())
+    ctx = _ctx(args.snapshot)
+    prof = AStockETFProfile.from_instruments(ctx.instruments(),
+                                             trading_days=ctx.calendar())
     sc = Scanner(ctx, prof, CostModel(spread_ticks=0.5, slippage_ticks=0.5),
                  cash=args.cash)
     grid = {"fast": args.fast, "slow": args.slow}
@@ -134,8 +144,10 @@ def cmd_scan(args) -> int:
     pbo = probability_of_backtest_overfitting(res.returns.to_numpy(),
                                               n_blocks=8, max_combos=500)
     reg = TrialRegistry()
+    trial_config = {"code": args.code, "start": args.start, "end": args.end,
+                    "cash": args.cash, "snapshot": ctx.snapshot_id}
     for i, g in enumerate(res.grid):
-        reg.log(g, {"sharpe": float(res.metrics.iloc[i]["sharpe"])},
+        reg.log({**trial_config, **g}, {"sharpe": float(res.metrics.iloc[i]["sharpe"])},
                 strategy=f"ma-{args.code}")
     N = reg.n_trials(f"ma-{args.code}")
     dsr = deflated_sharpe(res.returns[best["_id"]].dropna().to_numpy(), n_trials=N)
@@ -170,6 +182,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--end", type=int, default=20231229)
     r.add_argument("--cash", type=float, default=1_000_000.0)
     r.add_argument("--run-id", default=None)
+    r.add_argument("--snapshot", default=None, help="使用某个不可变快照")
     r.add_argument("--report", action="store_true", help="同时生成 HTML 报告")
     r.set_defaults(func=cmd_run)
 
@@ -180,6 +193,7 @@ def build_parser() -> argparse.ArgumentParser:
     sc.add_argument("--start", type=int, default=20200102)
     sc.add_argument("--end", type=int, default=20231229)
     sc.add_argument("--cash", type=float, default=1_000_000.0)
+    sc.add_argument("--snapshot", default=None, help="使用某个不可变快照")
     sc.set_defaults(func=cmd_scan)
 
     l = sub.add_parser("list", help="列出历史运行")

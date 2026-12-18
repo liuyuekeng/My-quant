@@ -15,8 +15,9 @@ from myquant.data.store import atomic_write  # noqa: E402
 DATES = [20240102, 20240103, 20240104, 20240105]
 
 
-def write_minimal_data(root: Path, *, closes=None, nav_adj=None,
-                       accum_dist=None) -> Path:
+def write_minimal_data(root: Path, *, closes=None, opens=None, highs=None,
+                       lows=None, nav_adj=None, accum_dist=None,
+                       tradable=None) -> Path:
     """Write a tiny, valid curated/meta tree using atomic file replacement.
 
     ``atomic_write`` matters for snapshot tests: it creates a new inode, so a
@@ -26,8 +27,12 @@ def write_minimal_data(root: Path, *, closes=None, nav_adj=None,
     closes = list(closes) if closes is not None else [10.0, 10.1, 10.2, 10.3]
     if len(closes) != len(DATES):
         raise ValueError(f"closes must have {len(DATES)} values")
+    opens = list(opens) if opens is not None else closes
+    highs = list(highs) if highs is not None else [c * 1.01 for c in closes]
+    lows = list(lows) if lows is not None else [c * 0.99 for c in closes]
     nav_adj = list(nav_adj) if nav_adj is not None else [1.0] * len(DATES)
     accum_dist = list(accum_dist) if accum_dist is not None else [0.0] * len(DATES)
+    tradable = list(tradable) if tradable is not None else [True] * len(DATES)
 
     inst = pd.DataFrame({
         "code": ["X"], "symbol": ["Example ETF"], "security_status": [""],
@@ -39,14 +44,12 @@ def write_minimal_data(root: Path, *, closes=None, nav_adj=None,
     bars = pd.DataFrame({
         "code": ["X"] * len(DATES), "date": DATES,
         "ts": pd.to_datetime([str(d) for d in DATES]),
-        "open": closes, "high": [c * 1.01 for c in closes],
-        "low": [c * 0.99 for c in closes], "close": closes,
+        "open": opens, "high": highs, "low": lows, "close": closes,
         "volume": [1_000_000] * len(DATES), "amount": [1e8] * len(DATES),
         "adj_factor": [1.0] * len(DATES), "adj_close": closes,
-        "adj_open": closes, "adj_high": [c * 1.01 for c in closes],
-        "adj_low": [c * 0.99 for c in closes],
+        "adj_open": opens, "adj_high": highs, "adj_low": lows,
         "total_factor": [1.0] * len(DATES),
-        "split_mult": [1.0] * len(DATES), "tradable": [True] * len(DATES),
+        "split_mult": [1.0] * len(DATES), "tradable": tradable,
     })
     nav = pd.DataFrame({
         "code": ["X"] * len(DATES), "date": DATES, "nav_adj": nav_adj,

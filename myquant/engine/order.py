@@ -71,11 +71,20 @@ class OrderBook:
 
 def try_fill(order: Order, bar: Bar, profile: MarketProfile,
              cost: CostModel, prev_close: float | None,
-             participation: float = 0.1, mode: str = "touch") -> FillResult:
-    """在给定 bar 上尝试成交。返回 FillResult（可能部分成交或附带原因）。"""
+             participation: float = 0.1, mode: str = "touch",
+             fill_price: str = "open") -> FillResult:
+    """在给定 bar 上尝试成交。返回 FillResult（可能部分成交或附带原因）。
+
+    ``fill_price`` selects the reference price for market orders (open/close);
+    limit orders keep their limit constraint and use the same reference.
+    """
+    if fill_price not in ("open", "close"):
+        raise ValueError(f"fill_price 必须是 'open' 或 'close'，得到 {fill_price!r}")
     why = reject_reason(bar, order.side, profile, prev_close)
     if why:
         return FillResult(reason=why)
+
+    reference = bar.close if fill_price == "close" else bar.open
 
     if order.kind == "limit":
         assert order.limit is not None
@@ -90,15 +99,15 @@ def try_fill(order: Order, bar: Bar, profile: MarketProfile,
 
         tick = profile.price_tick(order.code)
         if order.side == "buy":
-            px = min(order.limit, bar.open)
+            px = min(order.limit, reference)
             px = align(px, tick, "buy")
             px = min(px, order.limit)          # 限价是硬上限，不得越过
         else:
-            px = max(order.limit, bar.open)
+            px = max(order.limit, reference)
             px = align(px, tick, "sell")
             px = max(px, order.limit)
     else:
-        px = cost.exec_price(order.code, order.side, bar.open, profile,
+        px = cost.exec_price(order.code, order.side, reference, profile,
                              bar_amount=bar.amount, qty=order.qty)
 
     cap = max_qty_by_liquidity(bar, px, participation)

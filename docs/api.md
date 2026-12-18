@@ -9,7 +9,7 @@
 | 对象 | 说明 |
 |---|---|
 | `DataContext.open(root=None)` | 打开默认数据根（`MYQUANT_DATA_ROOT`，兼容 `PA_DATA_ROOT`）；缺 curated 抛 `FileNotFoundError` |
-| `DataContext.open_snapshot(snapshot_id, root=None)` | 校验指纹并打开快照自己的 `data/` 数据树 |
+| `DataContext.open_snapshot(snapshot_id, root=None)` | 校验指纹并打开快照自己的 `data/` 数据树；`ctx.snapshot_id` 记录快照 ID |
 | `ctx.calendar() → list[int]` | 交易日 |
 | `ctx.instruments() → DataFrame` | 标的元数据 |
 | `ctx.instrument(code) → Instrument` | 单只（`code/symbol/price_tick/list_day`） |
@@ -58,7 +58,7 @@
 |---|---|
 | `Fee` | `commission/tax/other`，`.total` |
 | `MarketProfile` | 市场规则协议（`settlement_lag`/`lot_size`/`price_tick`/`price_limits`/`fees`…）|
-| `AStockETFProfile.from_instruments(instruments, trading_days, commission_bp=0.5)` | A 股 ETF 实现（T+1=1、100 份/手、印花税 0）|
+| `AStockETFProfile.from_instruments(instruments, trading_days, commission_bp=0.5, settlement_lags=None)` | A 股 ETF 实现（100 份/手、印花税 0；支持按标的配置 T+0/T+1）|
 | `T0PaperProfile` | 仅测试用的 T+0 纸面市场 |
 
 ### `myquant.engine.ledger`
@@ -95,9 +95,9 @@
 
 | 对象 | 说明 |
 |---|---|
-| `DailyDriver(ctx, profile, cost=None, cash=1e6, participation=0.1, fill_price="open", fill_mode="touch", share_cache=None)` | 日频驱动 |
+| `DailyDriver(ctx, profile, cost=None, cash=1e6, participation=0.1, fill_price="open", fill_mode="touch", share_cache=None)` | 日频驱动（`fill_price` 可选 `open`/`close`） |
 | `.run(strategy, start, end) → BacktestResult` | `equity / fills / rejected / turnover / fees` |
-| `IntradayDriver(ctx, profile, cost=None, code=…, base_qty=0, participation=0.1, no_new_after=1430, stop_model="trigger", …)` | 日内 BaseHold-T 驱动 |
+| `IntradayDriver(ctx, profile, cost=None, code=…, base_qty=0, participation=0.1, no_new_after=1430, stop_model="trigger", …)` | 日内 BaseHold-T 驱动（使用日线昨收/`tradable` 做涨跌停与停牌检查，并按 profile 结算延迟限制当日可卖底仓） |
 | `StopOrder` | 触价单（在 `myquant.engine.drivers.intraday`） |
 
 ### `myquant.engine.scanner`
@@ -138,7 +138,7 @@
 
 ## `myquant.runs`
 
-`new_run_id`、`save`、`load`、`list_runs`（落盘 `runs/<run_id>/{equity,trades,meta}`）。
+`new_run_id`、`save`、`load`、`list_runs`（落盘 `runs/<run_id>/{equity,trades,meta}`；CLI 的 meta 含 `data_root`、`snapshot`、`config_hash`、`commit`）。
 
 ## `myquant.cli`
 

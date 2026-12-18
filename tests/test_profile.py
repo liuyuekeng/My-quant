@@ -39,11 +39,14 @@ def test_lot_and_tick(a_share, t0):
     assert t0.price_tick("BTCUSDT") == pytest.approx(0.01)
 
 
-def test_price_limits_round_toward_stricter_side(a_share, t0):
-    lo, hi = a_share.price_limits("510300.SH", 4.123)
-    # 涨停向下取整、跌停向上取整：绝不能越过交易所限价
-    assert hi == pytest.approx(4.535)
-    assert lo == pytest.approx(3.711)
+def test_price_limits_follow_exchange_rounding(a_share, t0):
+    # 交易所按四舍五入取至最小变动单位，而不是向上/向下取整。
+    lo, hi = a_share.price_limits("510300.SH", 4.106)
+    assert hi == pytest.approx(4.517)          # 4.5166 → 4.517
+    assert lo == pytest.approx(3.695)          # 3.6954 → 3.695
+    lo2, hi2 = a_share.price_limits("510300.SH", 4.125)
+    assert hi2 == pytest.approx(4.538)         # 4.5375 → 4.538（半 tick 向上）
+    assert lo2 == pytest.approx(3.713)
     assert t0.price_limits("BTCUSDT", 100.0) == (None, None)
 
 
@@ -93,3 +96,20 @@ def test_profile_from_instruments_frame():
     p = AStockETFProfile.from_instruments(df)
     assert p.price_limits("588000.SH", 1.0)[1] == pytest.approx(1.2)
     assert p.price_limits("510300.SH", 1.0)[1] == pytest.approx(1.1)
+
+
+def test_settlement_lag_can_be_configured_per_instrument():
+    from myquant.engine.profile import AStockETFProfile
+
+    p = AStockETFProfile(settlement_lags={"511010.SH": 0, "510300.SH": 1})
+    assert p.settlement_lag("511010.SH") == 0
+    assert p.settlement_lag("510300.SH") == 1
+    assert p.settlement_lag("unknown") == 1
+
+    df = pd.DataFrame({"code": ["511010.SH", "510300.SH"],
+                       "price_tick": [0.001, 0.001],
+                       "limit_pct": [0.10, 0.10],
+                       "settlement_lag": [0, 1]})
+    q = AStockETFProfile.from_instruments(df)
+    assert q.settlement_lag("511010.SH") == 0
+    assert q.settlement_lag("510300.SH") == 1

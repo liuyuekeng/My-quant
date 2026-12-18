@@ -57,6 +57,7 @@ class DataContext:
         self._daily = self.paths.daily
         self._min5 = self.paths.min5
         self._meta = self.paths.meta
+        self.snapshot_id: str | None = None
         self._cal: list[int] | None = None
         self._instruments: pd.DataFrame | None = None
 
@@ -88,7 +89,9 @@ class DataContext:
         snap = base.snapshot_paths(snapshot_id)
         if not snap.daily.exists():
             raise FileNotFoundError(f"快照 {snapshot_id} 缺少数据目录：{snap.daily}")
-        return cls(snap)
+        ctx = cls(snap)
+        ctx.snapshot_id = snapshot_id
+        return ctx
 
     # ---------------- 元数据 ----------------
     def calendar(self) -> list[int]:
@@ -140,10 +143,14 @@ class DataContext:
 
     # ---------------- 池子 ----------------
     def universe(self, date: int) -> list[str]:
-        """该日**有 bar** 的标的 —— point-in-time 安全（当日可知）。"""
-        tbl = self._dataset("day").to_table(
-            columns=["code"], filter=ds.field("date") == int(date))
-        return sorted(pd.unique(tbl.column("code").to_pandas()).tolist())
+        """该日**可交易**的标的（有 bar 且 tradable）—— point-in-time 安全。"""
+        dataset = self._dataset("day")
+        columns = ["code"] + (["tradable"] if "tradable" in dataset.schema.names else [])
+        tbl = dataset.to_table(columns=columns, filter=ds.field("date") == int(date))
+        df = tbl.to_pandas()
+        if "tradable" in df.columns:
+            df = df[df["tradable"].fillna(True).astype(bool)]
+        return sorted(pd.unique(df["code"]).tolist())
 
     # ---------------- 因子 ----------------
     def factor_frame(self, start: int | None = None, end: int | None = None,

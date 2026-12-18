@@ -50,6 +50,8 @@ class DailyDriver:
         self.cost = cost or CostModel()
         self.cash = cash
         self.participation = participation
+        if fill_price not in ("open", "close"):
+            raise ValueError(f"fill_price 必须是 'open' 或 'close'，得到 {fill_price!r}")
         self.fill_price = fill_price
         self.fill_mode = fill_mode
         self.actions = load_actions(ctx.calendar(), paths=getattr(ctx, "paths", None))
@@ -92,7 +94,8 @@ class DailyDriver:
                     ledger._reject(code, day, order.side, order.qty, "当日无行情")
                     continue
                 res = try_fill(order, bar, self.profile, self.cost,
-                               prev_close.get(code), self.participation, self.fill_mode)
+                               prev_close.get(code), self.participation,
+                               self.fill_mode, self.fill_price)
                 if not res.ok:
                     ledger._reject(code, day, order.side, order.qty, res.reason or "未成交")
                     continue
@@ -141,6 +144,9 @@ class DailyDriver:
                         for c, b in more.items():
                             last_px[c] = b.close
                             px_now[c] = b.close
+                            # The next day's limit check needs this close as
+                            # prev_close for a first-time entry.
+                            prev_close[c] = b.close
                     self._build_orders(ledger, book, targets, px_now, day)
 
         return self._result(rows, ledger)
@@ -160,10 +166,13 @@ class DailyDriver:
             if len(df) == 0 or day not in df.index:
                 continue
             r = df.loc[day]
+            tr = r.get("tradable", True)
+            tradable = True if pd.isna(tr) else bool(tr)
             out[code] = Bar(code=code, date=int(day),
                             open=float(r["open"]), high=float(r["high"]),
                             low=float(r["low"]), close=float(r["close"]),
-                            volume=float(r["volume"]), amount=float(r["amount"]))
+                            volume=float(r["volume"]), amount=float(r["amount"]),
+                            tradable=tradable)
         return out
 
     def _build_orders(self, ledger, book, targets, closes, day) -> None:

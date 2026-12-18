@@ -66,10 +66,12 @@ export MYQUANT_DATA_ROOT=/data/my-etf-data
 | `pre_close` | float | 参考昨收 |
 | `high_limited` / `low_limited` | float | 涨跌停价（快照） |
 | `limit_pct` | float | 涨跌幅限制（0.1 / 0.2） |
+| `settlement_lag` | int | 可选：0 = T+0（债券/黄金/跨境/货币/商品期货 ETF），1 = T+1（默认） |
 | `amt60` / `amp60` / `px` | float | **最新快照**的成交额/振幅/价格（⚠️ 见「前视」一节） |
 | `data_start` | date | 数据起始日 |
 
-`AStockETFProfile.from_instruments(...)` 只取 `price_tick` 与 `limit_pct`（都算稳定属性）。
+`AStockETFProfile.from_instruments(...)` 读取 `price_tick`、`limit_pct`，以及可选的
+`settlement_lag`（缺省按 T+1）。
 
 ### `curated/bars_daily/year=YYYY.parquet`
 

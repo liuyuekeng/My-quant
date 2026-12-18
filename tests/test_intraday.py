@@ -9,9 +9,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from myquant.engine import AStockETFProfile
+from myquant.engine import AStockETFProfile, T0PaperProfile
 from myquant.engine.cost import CostModel
-from myquant.engine.drivers.intraday import IntradayDriver
+from myquant.engine.drivers.intraday import IntradayDriver, StopOrder
 
 CODE = "510300.SH"
 DAY = 20240102
@@ -187,3 +187,111 @@ def test_strategy_cannot_read_future_bars_from_window():
     strat = Record()
     _driver(_bars(prices)).run(strat, DAY, DAY)
     assert strat.seen == [(0, 4.0), (1, 4.1), (2, 4.2)]
+
+
+def _profile_driver(df, profile, base_qty):
+    cost = CostModel(spread_ticks=0.0, slippage_ticks=0.0)
+    return IntradayDriver(FakeCtx(df), profile, cost, code=CODE, base_qty=base_qty)
+
+
+def test_t1_blocks_selling_same_day_purchase_but_t0_allows_it():
+    prices = [4.0] * 20
+
+    class BuyThenSell:
+        def decide(self, bars, base_qty, dev_now, hhmm):
+            if bars.n == 1 and dev_now == 0:
+                return 100
+            if bars.n == 10:
+                return -100
+            return dev_now
+
+    t1_profile = AStockETFProfile(commission_bp=0.0, trading_days=[DAY])
+    r_t1 = _profile_driver(_bars(prices), t1_profile, base_qty=100).run(
+        BuyThenSell(), DAY, DAY)
+    r_t0 = _profile_driver(_bars(prices), T0PaperProfile(), base_qty=100).run(
+        BuyThenSell(), DAY, DAY)
+
+    assert list(zip(r_t1.trades["side"], r_t1.trades["qty"])) == [
+        ("buy", 100), ("sell", 100)]
+    assert list(zip(r_t0.trades["side"], r_t0.trades["qty"])) == [
+        ("buy", 100), ("sell", 200), ("buy", 100)]
+
+
+class DailyMin5Ctx(FakeCtx):
+    def __init__(self, min5, daily):
+        super().__init__(min5)
+        self._daily = daily
+
+    def bars(self, code=None, freq="day", start=None, end=None):
+        df = self._daily if freq == "day" else self._df
+        if start is not None:
+            df = df[df["date"] >= int(start)]
+        if end is not None:
+            df = df[df["date"] <= int(end)]
+        return df.copy()
+
+    def prev_trading_day(self, date):
+        dates = sorted(self._daily["date"].unique())
+        prior = [d for d in dates if d < date]
+        return int(prior[-1]) if prior else None
+
+
+def _daily(prev_close, close, *, tradable=True):
+    dates = [20240101, DAY]
+    return pd.DataFrame({
+        "code": [CODE, CODE], "date": dates,
+        "ts": pd.to_datetime([str(d) for d in dates]),
+        "open": [prev_close, close], "high": [prev_close, close],
+        "low": [prev_close, close], "close": [prev_close, close],
+        "volume": [1e6, 1e6], "amount": [1e7, 1e7],
+        "tradable": [True, tradable],
+    })
+
+
+def test_intraday_limit_up_blocks_new_entry():
+    class BuyAtOne:
+        def decide(self, bars, base_qty, dev_now, hhmm):
+            if bars.n == 1 and dev_now == 0:
+                return 100
+            return dev_now
+
+    # Previous close 10, current 5-minute bars are all at the 11 limit-up.
+    ctx = DailyMin5Ctx(_bars([11.0] * 20), _daily(10.0, 11.0))
+    profile = AStockETFProfile(commission_bp=0.0, trading_days=[DAY])
+    res = IntradayDriver(ctx, profile, CostModel(spread_ticks=0, slippage_ticks=0),
+                         code=CODE, base_qty=0).run(BuyAtOne(), DAY, DAY)
+    assert len(res.trades) == 0
+
+
+def test_intraday_untradable_day_blocks_orders():
+    class BuyAtOne:
+        def decide(self, bars, base_qty, dev_now, hhmm):
+            if bars.n == 1 and dev_now == 0:
+                return 100
+            return dev_now
+
+    ctx = DailyMin5Ctx(_bars([4.0] * 20), _daily(4.0, 4.0, tradable=False))
+    profile = AStockETFProfile(commission_bp=0.0, trading_days=[DAY])
+    res = IntradayDriver(ctx, profile, CostModel(spread_ticks=0, slippage_ticks=0),
+                         code=CODE, base_qty=0).run(BuyAtOne(), DAY, DAY)
+    assert len(res.trades) == 0
+
+
+def test_force_close_respects_participation_cap():
+    df = _bars([4.0] * 20)
+    df.loc[df.index[-1], "amount"] = 100.0     # cap ≈ 2 shares at 10% participation
+    r = _driver(df).run(HoldDev(), DAY, DAY)
+    assert r.daily.iloc[0]["residual_dev"] == -100
+    assert "force_close_failed" in set(r.drift["kind"])
+
+
+def test_opening_limit_order_requires_touch():
+    class OpenLimit:
+        def opening_orders(self, win, dev_now, base_qty):
+            return [StopOrder("buy", 4.0, 100, kind="limit", tag="entry")]
+
+        def decide(self, bars, base_qty, dev_now, hhmm):
+            return dev_now
+
+    r = _driver(_bars([4.1] * 20)).run(OpenLimit(), DAY, DAY)
+    assert len(r.trades) == 0

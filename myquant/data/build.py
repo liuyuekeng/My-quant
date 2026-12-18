@@ -74,7 +74,7 @@ def build_instruments() -> pd.DataFrame:
 
     keep = ["code", "symbol", "security_status", "price_tick", "list_day",
             "pre_close", "high_limited", "low_limited", "limit_pct",
-            "amt60", "amp60", "px", "data_start"]
+            "settlement_lag", "amt60", "amp60", "px", "data_start"]
     info = info[[c for c in keep if c in info.columns]]
     atomic_write(info, META / "instruments.parquet")
     _tick(f"instruments: {len(info)} 只，price_tick={info.price_tick.unique().tolist()}")

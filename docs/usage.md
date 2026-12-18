@@ -88,7 +88,7 @@ res = drv.run(MyStrategy(), 20240102, 20241231)
 `DailyDriver` 时序（每根日线）：
 
 1. 应用当日公司行为（拆分改份额 / 分红进现金）
-2. 执行**昨日**订单（用今日 `open`）
+2. 执行**昨日**订单（用今日 `open`；`fill_price="close"` 时用 `close`）
 3. 收盘估值（原始价）
 4. 用 `view.as_of = 今日` 生成**明日**订单
 
@@ -102,7 +102,7 @@ res = drv.run(MyStrategy(), 20240102, 20241231)
 | `turnover` | 成交额（单边合计） |
 | `fees` | 费用合计 |
 
-**成本模型**：`exec_price = open ± (spread_ticks + slippage_ticks)×tick`，对齐 tick 网格（不利方向）；
+**成本模型**：`exec_price = reference ± (spread_ticks + slippage_ticks)×tick`（reference 为 `fill_price` 选定的 open/close），对齐 tick 网格（不利方向）；
 `fees` 由 profile 给（ETF 佣金默认 0.5bp/边）。`CostModel(impact_coef=…)` 可开冲击项。
 
 ## 4. 评价
@@ -170,6 +170,7 @@ profile, cost)` → 可执行的买卖清单（整手取整、T+1 可用量、�
 ```bash
 python -m myquant.cli data status                 # 数据新鲜度
 python -m myquant.cli run --code 510300.SH        # 跑一次（内置示例策略）
+python -m myquant.cli run --snapshot snap-20261210  # 用不可变快照跑
 python -m myquant.cli scan                        # 参数扫描 + 过拟合检验
 python -m myquant.cli list                        # 历史运行
 ```

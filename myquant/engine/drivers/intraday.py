@@ -7,6 +7,8 @@
 * **收盘必须回到 0 偏离**（D9）；平不掉的记 `drift_event` 并结转
 * **14:30 后禁止开新仓**（D7 a+c）
 * **只评估 T 账本**（D12）：`intraday_pnl` 与底仓 beta 分列
+* 用日线昨收与 `tradable` 做涨跌停/停牌检查；按 profile 的 settlement_lag
+  限制当日可卖底仓，收盘强平也受参与率上限约束
 
 性能
 ----
@@ -25,6 +27,7 @@ import pandas as pd
 
 from ..cost import CostModel, align
 from ..profile import MarketProfile
+from ..rules import Bar, reject_reason
 
 
 class Mode(str, Enum):
@@ -213,6 +216,38 @@ class IntradayDriver:
         self._cache: dict = share_cache if share_cache is not None else {}
 
     # ------------------------------------------------------------------
+    def _daily_risk(self, start: int, end: int) -> tuple[dict[int, float], dict[int, bool]]:
+        """Per-day previous close and tradable flag for limit/suspension checks."""
+        start_day = int(start)
+        prev_fn = getattr(self.ctx, "prev_trading_day", None)
+        if callable(prev_fn):
+            prev = prev_fn(start_day)
+            if prev is not None:
+                start_day = min(start_day, int(prev))
+        daily = self.ctx.bars(self.code, freq="day", start=start_day, end=end)
+        if daily is None or len(daily) == 0 or "date" not in daily.columns:
+            return {}, {}
+        sort_cols = ["date"] + (["ts"] if "ts" in daily.columns else [])
+        last = daily.sort_values(sort_cols).groupby("date").last()
+        dates = sorted(int(d) for d in last.index)
+        prev_close: dict[int, float] = {}
+        tradable: dict[int, bool] = {}
+        for pos, day in enumerate(dates):
+            row = last.loc[day]
+            if pos:
+                prev_close[day] = float(last.loc[dates[pos - 1], "close"])
+            if "tradable" in last.columns:
+                value = row["tradable"]
+                tradable[day] = True if pd.isna(value) else bool(value)
+        return prev_close, tradable
+
+    def _allowed(self, day: int, win: DayWindow, i: int, side: str,
+                 prev_close: float | None, tradable: bool) -> bool:
+        bar = Bar(self.code, day, float(win.open[i]), float(win.high[i]),
+                  float(win.low[i]), float(win.close[i]), float(win.volume[i]),
+                  float(win.amount[i]), tradable=tradable)
+        return reject_reason(bar, side, self.profile, prev_close) is None
+
     def run(self, strategy: IntradayStrategy, start: int, end: int) -> IntradayResult:
         key = (self.code, int(start), int(end))
         if key not in self._cache:
@@ -233,6 +268,7 @@ class IntradayDriver:
             _arr.flags.writeable = False
         bounds = np.flatnonzero(np.r_[True, day_key[1:] != day_key[:-1]])
         ends = np.r_[bounds[1:], len(day_key)]
+        prev_close_by_day, tradable_by_day = self._daily_risk(start, end)
 
         trades: list[Trade] = []
         drift: list[dict] = []
@@ -251,19 +287,30 @@ class IntradayDriver:
                 hhmm=hhmm_all[lo_i:hi_i], ts=ts_all[lo_i:hi_i], n=0)
 
             n_bars = hi_i - lo_i
+            prev_close = prev_close_by_day.get(day)
+            day_tradable = tradable_by_day.get(day, True)
             dev = 0
             realized = fees = turnover = 0.0
             n_tr = 0
+            bought = sold = 0
+            lag = self.profile.settlement_lag(self.code)
 
             # --- 开盘瞬间可下的单（只能用 open[0] 与盘前信息） ---
             at_open = getattr(strategy, "opening_orders", None)
             if callable(at_open):
                 win._set_n(0)
                 for od in at_open(win, 0, self.base_qty) or []:
-                    filled = self._fill_stop(od, win, 0, lot)
+                    if not self._allowed(day, win, 0, od.side, prev_close, day_tradable):
+                        continue
+                    max_qty = self._sellable(bought, sold, lag) if od.side == "sell" else None
+                    filled = self._fill_stop(od, win, 0, lot, max_qty=max_qty)
                     if filled is None:
                         continue
                     qty, px, fee = filled
+                    if od.side == "buy":
+                        bought += qty
+                    else:
+                        sold += qty
                     signed = qty if od.side == "buy" else -qty
                     dev += signed
                     realized += -signed * px - fee
@@ -295,10 +342,17 @@ class IntradayDriver:
                         # 并列最高 → 信息矛盾，全部跳过；否则取最高优先级（如止损优先于止盈）
                         hits = best if len(best) == 1 else []
                     for od in hits:
-                        filled = self._fill_stop(od, win, i, lot)
+                        if not self._allowed(day, win, i, od.side, prev_close, day_tradable):
+                            continue
+                        max_qty = self._sellable(bought, sold, lag) if od.side == "sell" else None
+                        filled = self._fill_stop(od, win, i, lot, max_qty=max_qty)
                         if filled is None:
                             continue
                         qty, px, fee = filled
+                        if od.side == "buy":
+                            bought += qty
+                        else:
+                            sold += qty
                         signed = qty if od.side == "buy" else -qty
                         dev += signed
                         realized += -signed * px - fee
@@ -327,17 +381,28 @@ class IntradayDriver:
                 # next bar that will actually execute the decision.
                 win._set_n(i + 1)
                 side = "buy" if delta > 0 else "sell"
+                if not self._allowed(day, win, i + 1, side, prev_close, day_tradable):
+                    continue
+                requested = abs(delta)
+                if side == "sell":
+                    requested = min(requested, self._sellable(bought, sold, lag))
+                if requested <= 0:
+                    continue
                 ref = float(win.open[i + 1])
                 if self.pessimistic:
                     ref = float(win.high[i + 1]) if side == "buy" else float(win.low[i + 1])
                 px = self.cost.exec_price(self.code, side, ref, self.profile,
                                           bar_amount=float(win.amount[i + 1]),
-                                          qty=abs(delta))
-                qty = min(abs(delta), int(float(win.amount[i + 1]) * self.participation / px))
+                                          qty=requested)
+                qty = min(requested, int(float(win.amount[i + 1]) * self.participation / px))
                 qty = (qty // lot) * lot
                 if qty <= 0:
                     continue
                 fee = self.cost.total(self.code, side, qty, px, self.profile)
+                if side == "buy":
+                    bought += qty
+                else:
+                    sold += qty
                 signed = qty if side == "buy" else -qty
                 dev += signed
                 realized += -signed * px - fee
@@ -359,24 +424,33 @@ class IntradayDriver:
             win._set_n(n_bars - 1)
             if dev != 0:
                 side = "buy" if dev < 0 else "sell"
-                px = self.cost.exec_price(self.code, side, win.price, self.profile,
-                                          bar_amount=float(win.amount[-1]), qty=abs(dev))
-                qty = (abs(dev) // lot) * lot
-                if qty > 0:
-                    fee = self.cost.total(self.code, side, qty, px, self.profile)
-                    signed = qty if side == "buy" else -qty
-                    realized += -signed * px - fee
-                    fees += fee
-                    turnover += qty * px
-                    n_tr += 1
-                    dev += signed
-                    _t = Trade(self.code, day, pd.Timestamp(win.ts[-1]),
-                               side, qty, px, fee, "force_close")
-                    trades.append(_t)
-                    hook = getattr(strategy, "on_fill", None)
-                    if callable(hook):
-                        hook(_t)
-                    exposure.append({"ts": win.ts[-1], "dev": dev, "price": px})
+                if self._allowed(day, win, n_bars - 1, side, prev_close, day_tradable):
+                    px = self.cost.exec_price(self.code, side, win.price, self.profile,
+                                              bar_amount=float(win.amount[-1]), qty=abs(dev))
+                    qty = (abs(dev) // lot) * lot
+                    if side == "sell":
+                        qty = min(qty, (self._sellable(bought, sold, lag) // lot) * lot)
+                    cap = int(float(win.amount[-1]) * self.participation / px) if px > 0 else 0
+                    qty = min(qty, (cap // lot) * lot)
+                    if qty > 0:
+                        fee = self.cost.total(self.code, side, qty, px, self.profile)
+                        if side == "buy":
+                            bought += qty
+                        else:
+                            sold += qty
+                        signed = qty if side == "buy" else -qty
+                        realized += -signed * px - fee
+                        fees += fee
+                        turnover += qty * px
+                        n_tr += 1
+                        dev += signed
+                        _t = Trade(self.code, day, pd.Timestamp(win.ts[-1]),
+                                   side, qty, px, fee, "force_close")
+                        trades.append(_t)
+                        hook = getattr(strategy, "on_fill", None)
+                        if callable(hook):
+                            hook(_t)
+                        exposure.append({"ts": win.ts[-1], "dev": dev, "price": px})
                 if dev != 0:
                     drift.append({"date": day, "ts": win.ts[-1],
                                   "kind": "force_close_failed", "residual": int(dev)})
@@ -397,6 +471,17 @@ class IntradayDriver:
                               capture=self._capture(daily, start, end))
 
     # ------------------------------------------------------------------
+    def _sellable(self, bought: int, sold: int, lag: int) -> int:
+        """Shares that may be sold today.
+
+        The base holding is assumed to be available at the start of the day.
+        Same-day purchases become sellable immediately only when the profile
+        says T+0; with T+1 they remain frozen.
+        """
+        if lag == 0:
+            return max(0, self.base_qty + bought - sold)
+        return max(0, self.base_qty - sold)
+
     def _stop_touched(self, od: StopOrder, win: DayWindow, i: int) -> bool:
         """触发判定。
 
@@ -409,8 +494,13 @@ class IntradayDriver:
         return hi >= od.trigger if od.side == "buy" else lo <= od.trigger
 
     def _fill_stop(self, od: StopOrder, win: DayWindow, i: int,
-                   lot: int) -> tuple[int, float, float] | None:
+                   lot: int, max_qty: int | None = None) -> tuple[int, float, float] | None:
         """判定触价单是否成交。返回 (qty, price, fee) 或 None。"""
+        if od.kind == "limit" and not self._stop_touched(od, win, i):
+            return None
+        requested = od.qty if max_qty is None else min(od.qty, int(max_qty))
+        if requested <= 0:
+            return None
         hi, lo, op = float(win.high[i]), float(win.low[i]), float(win.open[i])
         if od.kind == "limit":
             # 止盈单：成交价取「更有利」的一侧（跳空高开则按开盘价成交）
@@ -433,9 +523,9 @@ class IntradayDriver:
             px = align(ref, self.profile.price_tick(self.code), od.side)
         else:
             px = self.cost.exec_price(self.code, od.side, ref, self.profile,
-                                      bar_amount=float(win.amount[i]), qty=od.qty)
+                                      bar_amount=float(win.amount[i]), qty=requested)
         cap = int(float(win.amount[i]) * self.participation / px)
-        qty = (min(od.qty, cap) // lot) * lot
+        qty = (min(requested, cap) // lot) * lot
         if qty <= 0:
             return None
         fee = self.cost.total(self.code, od.side, qty, px, self.profile)

@@ -18,6 +18,7 @@ class Bar:
     close: float
     volume: float
     amount: float
+    tradable: bool = True
 
 
 def reject_reason(bar: Bar, side: str, profile: MarketProfile,
@@ -26,6 +27,8 @@ def reject_reason(bar: Bar, side: str, profile: MarketProfile,
 
     顺序有意义：先判停牌，再判涨跌停 —— 停牌日的价格没有意义。
     """
+    if not bar.tradable:
+        return "不可交易（tradable=False）"
     if bar.volume <= 0:
         return "停牌或无成交"
 

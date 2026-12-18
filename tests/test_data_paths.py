@@ -40,6 +40,8 @@ def test_snapshot_is_isolated_and_keeps_old_actions(data_root, write_data):
 
     current = DataContext.open(data_root)
     snap = DataContext.open_snapshot(sid, root=data_root)
+    assert current.snapshot_id is None
+    assert snap.snapshot_id == sid
     assert current.bars("X")["close"].tolist() == [20.0] * len(DATES)
     assert snap.bars("X")["close"].tolist() == [10.0, 10.1, 10.2, 10.3]
     assert verify_snapshot(sid, root=data_root)["snapshot_id"] == sid
