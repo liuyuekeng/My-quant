@@ -12,7 +12,12 @@ import json
 import time
 from pathlib import Path
 
-DEFAULT = Path("data/trials.jsonl")
+from ..data.store import default_paths
+
+
+def default_trial_path() -> Path:
+    """The research ledger lives with the active data root, not the cwd."""
+    return default_paths().root / "trials.jsonl"
 
 
 def config_hash(cfg: dict) -> str:
@@ -20,8 +25,8 @@ def config_hash(cfg: dict) -> str:
 
 
 class TrialRegistry:
-    def __init__(self, path: str | Path = DEFAULT) -> None:
-        self.path = Path(path)
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path) if path is not None else default_trial_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def log(self, config: dict, metrics: dict | None = None,

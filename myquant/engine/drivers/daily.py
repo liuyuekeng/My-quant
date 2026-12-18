@@ -52,7 +52,7 @@ class DailyDriver:
         self.participation = participation
         self.fill_price = fill_price
         self.fill_mode = fill_mode
-        self.actions = load_actions(ctx.calendar())
+        self.actions = load_actions(ctx.calendar(), paths=getattr(ctx, "paths", None))
         # 按日期反查，避免每日遍历 1737 只
         self._acts_by_date: dict[int, list[tuple[str, str, float, float]]] = {}
         for _code, _days in self.actions.items():
@@ -115,6 +115,20 @@ class DailyDriver:
             # 4) 生成明日订单（只用 as-of 信息 + 今日收盘价做规模换算）
             if i < len(cal) - 1:
                 view = self.ctx.asof(day)
+                lookback = getattr(strategy, "lookback", None)
+                if callable(lookback):
+                    n = lookback()
+                    if n is not None:
+                        if hasattr(view, "with_lookback"):
+                            view = view.with_lookback(n)
+                        else:
+                            # Compatibility for custom contexts that predate
+                            # lookback-aware views; real DataContext views
+                            # always take the branch above.
+                            try:
+                                view = self.ctx.asof(day, lookback=n)
+                            except TypeError:
+                                pass
                 targets = strategy.targets(view)
                 # 注意：{} 表示"全部清仓"，None 表示"不改变"。
                 # 若用 `if targets:` 判断，空字典会被当成无变化，永远不卖 —— 曾踩过。

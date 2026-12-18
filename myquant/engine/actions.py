@@ -14,14 +14,19 @@ from pathlib import Path
 
 import pandas as pd
 
-from ..data.store import META
+from ..data.store import DataPaths, default_paths
 
 Kind = str  # "split" | "dividend"
 
 
-def load_actions(calendar: list[int] | None = None) -> dict[str, dict[int, list[tuple[Kind, float, float]]]]:
-    """返回 {code: {date: [(kind, ratio, cash_per_share), ...]}}。"""
-    f = META / "nav_adj.parquet"
+def load_actions(calendar: list[int] | None = None,
+                 paths: DataPaths | None = None) -> dict[str, dict[int, list[tuple[Kind, float, float]]]]:
+    """返回 {code: {date: [(kind, ratio, cash_per_share), ...]}}。
+
+    `paths` should be the data root/snapshot owned by the running context; the
+    fallback is only for standalone callers that have no DataContext.
+    """
+    f = (paths or default_paths()).nav_adj
     if not f.exists():
         return {}
     nav = pd.read_parquet(f)

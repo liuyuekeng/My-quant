@@ -8,25 +8,25 @@
 
 | 对象 | 说明 |
 |---|---|
-| `DataContext.open(root=None)` | 打开默认数据根（`PA_DATA_ROOT`）；缺 curated 抛 `FileNotFoundError` |
-| `DataContext.open_snapshot(snapshot_id)` | 按快照打开，**校验文件指纹** |
+| `DataContext.open(root=None)` | 打开默认数据根（`MYQUANT_DATA_ROOT`，兼容 `PA_DATA_ROOT`）；缺 curated 抛 `FileNotFoundError` |
+| `DataContext.open_snapshot(snapshot_id, root=None)` | 校验指纹并打开快照自己的 `data/` 数据树 |
 | `ctx.calendar() → list[int]` | 交易日 |
 | `ctx.instruments() → DataFrame` | 标的元数据 |
 | `ctx.instrument(code) → Instrument` | 单只（`code/symbol/price_tick/list_day`） |
 | `ctx.bars(code=None, freq="day", start=None, end=None) → DataFrame` | 行情（**不截断**） |
 | `ctx.universe(date) → list[str]` | 当日有 bar 的标的（PIT 安全） |
-| `ctx.factor(name, as_of) → Series` | `amt60` / `amp60`（滚动） |
+| `ctx.factor(name, as_of, start=None) → Series` | `amt60` / `amp60`（滚动） |
 | `ctx.factor_frame(start=None, end=None, code=None) → DataFrame` | 读取 `factors_daily` |
-| `ctx.asof(date) → AsOfView` | **截断视图** |
+| `ctx.asof(date, lookback=None) → AsOfView` | **截断视图**；可声明历史窗口 |
 
-**`AsOfView`**：`as_of`、`bars()`、`universe()`、`universe_prev()`、`factor()`、`factor_frame()`、
-`calendar()`、`tick_bp(code, price)`。**请求 `end > as_of` 抛 `LookAheadError`。**
+**`AsOfView`**：`as_of`、`history_start`、`with_lookback()`、`bars()`、`universe()`、`universe_prev()`、`factor()`、`factor_frame()`、
+`calendar()`、`tick_bp(code, price)`。请求 `end > as_of` 抛 `LookAheadError`；请求声明的 `lookback` 窗口之前的数据抛 `HistoryLimitError`。
 
-`Instrument` / `LookAheadError` 同模块导出。
+`Instrument` / `LookAheadError` / `HistoryLimitError` 同模块导出。
 
 ### `myquant.data.store`
 
-`DATA_ROOT`（可用 `PA_DATA_ROOT` 覆盖）、`RAW / CURATED / META / SNAP`、
+`DataPaths`、`default_paths()`（`MYQUANT_DATA_ROOT`，兼容 `PA_DATA_ROOT`）；旧的 `RAW / CURATED / META / SNAP` 仅作兼容、
 `BAR_COLS`、`DAILY_PARQUET`、`MIN5_PARQUET`、`QUALITY_FILE`、`atomic_write()`。
 
 ### `myquant.data.screen`
@@ -43,7 +43,7 @@
 
 `build_calendar`、`build_instruments`、`build_adj_factor`、`build_fund_share`、`build_nav`、
 `build_nav_factor`、`build_curated_daily`、`build_curated_min5`、`build_factors_daily`、
-`rebuild_curated`、`make_snapshot`、`check_nav_factor_drift`、`verify_snapshot`、`run_quality`、
+`rebuild_curated`、`make_snapshot(root=None)`、`check_nav_factor_drift(root=None)`、`verify_snapshot(root=None)`、`run_quality`、
 `run_quality_min5`。
 
 ### `myquant.data.splits` — 份额折算/分红事件识别
@@ -88,7 +88,7 @@
 
 ### `myquant.engine.strategy`
 
-`Strategy`（Protocol：`name`、`params`、`lookback()`、`param_space()`、`targets(view)`）、
+`Strategy`（Protocol：`name`、`params`、`lookback()`、`param_space()`、`targets(view)`；`lookback()` 会限制传给策略的 `AsOfView` 历史窗口）、
 `derive_param_space(model_cls, n=5)`（从 pydantic 模型推导参数网格）、`SampleStrategy`（示例）。
 
 ### `myquant.engine.drivers`

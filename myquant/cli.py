@@ -15,21 +15,25 @@ import pandas as pd
 
 # ------------------------------------------------------------------ 策略
 class MAStrategy:
-    """内置示例策略：MA(fast/slow) 择时，满仓或空仓。"""
+    """内置示例策略：MA(fast/slow) 择时，满仓或空仓。
+
+    The strategy reads only through the as-of view; it never preloads the full
+    price history.  `lookback` tells the engine how much history it needs.
+    """
 
     name = "ma"
 
-    def __init__(self, ctx, code: str, fast: int, slow: int, start: int, end: int):
-        d = ctx.bars(code, start=start, end=end).sort_values("date")
+    def __init__(self, code: str, fast: int, slow: int):
         self.code, self.fast, self.slow = code, fast, slow
-        self.dates = d["date"].to_numpy()
-        self.px = d["adj_close"].to_numpy()
+
+    def lookback(self) -> int:
+        return self.slow + 1
 
     def targets(self, view):
-        i = int((self.dates <= view.as_of).sum())
-        if i < self.slow + 1:
+        d = view.bars(self.code)
+        if len(d) < self.slow + 1:
             return None
-        w = self.px[:i]
+        w = d.sort_values("date")["adj_close"].to_numpy()
         return {self.code: 1.0} if w[-self.fast:].mean() > w[-self.slow:].mean() else {}
 
 
@@ -56,7 +60,7 @@ def cmd_data_status(args) -> int:
     print(f"交易日历      {len(cal)} 天，{cal[0]} ~ {cal[-1]}")
     print(f"标的数        {len(inst)} 只（price_tick={inst.price_tick.unique().tolist()}）")
     print(f"最新交易日     {cal[-1]}，当日有 bar {daily['code'].nunique()} 只")
-    snaps = sorted((Path("data/snapshots")).glob("snap-*"))
+    snaps = sorted(ctx.paths.snapshots.glob("snap-*"))
     print(f"快照数        {len(snaps)}，最新 {snaps[-1].name if snaps else '—'}")
     trust = Path("runs")
     print(f"运行存档      {len(list(trust.glob('run-*'))) if trust.exists() else 0} 个")
@@ -73,7 +77,7 @@ def cmd_run(args) -> int:
     if args.fast >= args.slow:
         print(f"参数非法：fast({args.fast}) 必须小于 slow({args.slow})", file=sys.stderr)
         return 2
-    strat = MAStrategy(ctx, args.code, args.fast, args.slow, args.start, args.end)
+    strat = MAStrategy(args.code, args.fast, args.slow)
     res = _driver(ctx, args.cash).run(strat, args.start, args.end)
 
     eq = res.equity
@@ -123,8 +127,8 @@ def cmd_scan(args) -> int:
     if bad:
         print(f"跳过退化组合 {len(bad)} 个（fast ≥ slow 会永不交易）：{bad[:3]}...")
     t0 = time.time()
-    res = sc.scan(lambda p: MAStrategy(ctx, args.code, p["fast"], p["slow"],
-                                       args.start, args.end), grid, args.start, args.end,
+    res = sc.scan(lambda p: MAStrategy(args.code, p["fast"], p["slow"]),
+                  grid, args.start, args.end,
                   invalid=lambda p: p["fast"] >= p["slow"])
     best = res.best("sharpe")
     pbo = probability_of_backtest_overfitting(res.returns.to_numpy(),

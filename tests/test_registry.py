@@ -38,3 +38,10 @@ def test_best_and_hash(reg):
     assert reg.best("s")["metrics"]["sharpe"] == 0.9
     assert config_hash({"a": 1}) == config_hash({"a": 1})
     assert config_hash({"a": 1}) != config_hash({"a": 2})
+
+
+def test_default_path_follows_data_root(monkeypatch, tmp_path):
+    monkeypatch.delenv("PA_DATA_ROOT", raising=False)
+    monkeypatch.setenv("MYQUANT_DATA_ROOT", str(tmp_path / "data"))
+    reg = TrialRegistry()
+    assert reg.path == tmp_path / "data" / "trials.jsonl"

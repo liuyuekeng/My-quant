@@ -15,6 +15,19 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
+from ..data.context import AsOfView, DataContext
+
+
+def _strategy_view(strategy, ctx, date: int):
+    """Build the same lookback-limited as-of view that the daily driver gives."""
+    view = ctx.asof(int(date))
+    lookback = getattr(strategy, "lookback", None)
+    if callable(lookback):
+        n = lookback()
+        if n is not None and hasattr(view, "with_lookback"):
+            view = view.with_lookback(n)
+    return view
+
 
 # ---------------------------------------------------------------------------
 # 1) 随机化对照
@@ -44,7 +57,7 @@ def extract_signal(strategy, ctx, dates, code: str) -> np.ndarray:
     """用真实策略在历史上逐日取一次目标，抽成 0/1 序列。"""
     out = []
     for d in dates:
-        t = strategy.targets(ctx.asof(int(d)))
+        t = strategy.targets(_strategy_view(strategy, ctx, int(d)))
         out.append(1 if (t and t.get(code, 0) > 0) else 0)
     return np.array(out, dtype=bool)
 
@@ -80,10 +93,11 @@ def p_value_vs_random(real: float, random_sharpes: np.ndarray) -> float:
 # 2) 前视探针
 # ---------------------------------------------------------------------------
 class PerturbedContext:
-    """代理真实上下文，把 cutoff 之后的行情扰动掉。
+    """代理真实上下文，把 cutoff 之后会变化的数据扰动掉。
 
     只扰动"未来"，不动过去 —— 所以任何**正确按 as_of 切片**的策略，
-    在 cutoff 当日的决策必须完全不变。
+    在 cutoff 当日的决策必须完全不变。价格、成交额/量、因子、当前快照
+    （instruments）和未来 universe 都会被扰动，避免只覆盖价格字段。
     """
 
     def __init__(self, ctx, cutoff: int, seed: int = 0, scale: float = 1.0) -> None:
@@ -95,29 +109,75 @@ class PerturbedContext:
     def __getattr__(self, item):
         return getattr(self._ctx, item)
 
+    def _future_factor(self, n: int) -> np.ndarray:
+        # 关键：**非对称**放大未来数据。若用 1±scale 的对称噪声，全样本均值
+        # 几乎不变（噪声互相抵消），"用全样本统计量"的泄漏实现就检测不出来。
+        return 1.0 + self._scale + self._rng.uniform(0, self._scale, n)
+
     def bars(self, code=None, freq: str = "day", start=None, end=None):
         df = self._ctx.bars(code, freq=freq, start=start, end=end)
         if len(df) == 0:
             return df
         df = df.copy()
-        col = "date" if freq == "day" else "date"
-        mask = df[col] > self._cutoff
+        mask = df["date"] > self._cutoff
         if mask.any():
-            # 关键：**非对称**放大未来价格。
-            # 若用 1±scale 的对称噪声，全样本均值几乎不变（噪声互相抵消），
-            # 那些"用全样本统计量"的泄漏实现就检测不出来 —— 这是实测踩到的坑。
-            n = int(mask.sum())
-            k = 1.0 + self._scale + self._rng.uniform(0, self._scale, n)
-            for c in ("open", "high", "low", "close", "adj_close"):
+            k = self._future_factor(int(mask.sum()))
+            for c in ("open", "high", "low", "close",
+                      "adj_open", "adj_high", "adj_low", "adj_close",
+                      "volume", "amount", "adj_factor", "total_factor", "split_mult"):
                 if c in df.columns:
+                    df[c] = df[c].astype(float)
                     df.loc[mask, c] = df.loc[mask, c].values * k
         return df
 
     def factor_frame(self, start=None, end=None, code=None):
-        return self._ctx.factor_frame(start=start, end=end, code=code)
+        df = self._ctx.factor_frame(start=start, end=end, code=code)
+        if len(df) == 0 or "date" not in df.columns:
+            return df
+        df = df.copy()
+        mask = df["date"] > self._cutoff
+        if mask.any():
+            k = self._future_factor(int(mask.sum()))
+            for c in df.columns:
+                if c not in ("code", "date") and pd.api.types.is_numeric_dtype(df[c]):
+                    df[c] = df[c].astype(float)
+                    df.loc[mask, c] = df.loc[mask, c].values * k
+        return df
 
-    def asof(self, date):
-        return self._ctx.asof(date)
+    def factor(self, name: str, as_of: int, start=None):
+        if int(as_of) <= self._cutoff:
+            return self._ctx.factor(name, as_of, start=start)
+        df = self.bars(freq="day", start=start, end=as_of)
+        return DataContext._factor_from_bars(df, name)
+
+    def instruments(self):
+        df = self._ctx.instruments().copy()
+        cols = [c for c in ("amt60", "amp60", "px", "pre_close",
+                            "high_limited", "low_limited") if c in df.columns]
+        if len(df) and cols:
+            k = self._future_factor(len(df))
+            for c in cols:
+                df[c] = df[c].astype(float) * k
+        return df
+
+    def universe(self, date: int) -> list[str]:
+        codes = list(self._ctx.universe(int(date)))
+        if int(date) > self._cutoff:
+            # A future universe is not observable at the cutoff.  Removing a
+            # deterministic subset makes any strategy that peeks at it visible.
+            return codes[::2] if len(codes) > 1 else []
+        return codes
+
+    def prev_trading_day(self, date: int):
+        return self._ctx.prev_trading_day(date)
+
+    def instrument(self, code: str):
+        return self._ctx.instrument(code)
+
+    def asof(self, date, lookback=None):
+        if date not in self.calendar():
+            raise ValueError(f"{date} 不是交易日")
+        return AsOfView(self, int(date), lookback=lookback)
 
     def calendar(self):
         return self._ctx.calendar()
@@ -129,9 +189,10 @@ def check_lookahead(factory: Callable, ctx, cutoff_dates, code: str,
     issues = []
     for cutoff in cutoff_dates:
         clean = factory(ctx)
-        dirty = factory(PerturbedContext(ctx, int(cutoff), seed=seed))
-        a = clean.targets(ctx.asof(int(cutoff))) or {}
-        b = dirty.targets(ctx.asof(int(cutoff))) or {}
+        pctx = PerturbedContext(ctx, int(cutoff), seed=seed)
+        dirty = factory(pctx)
+        a = clean.targets(_strategy_view(clean, ctx, int(cutoff))) or {}
+        b = dirty.targets(_strategy_view(dirty, pctx, int(cutoff))) or {}
         keys = set(a) | set(b)
         if any(abs(float(a.get(k, 0.0)) - float(b.get(k, 0.0))) > tol for k in keys):
             issues.append({"cutoff": int(cutoff), "clean": a, "dirty": b})

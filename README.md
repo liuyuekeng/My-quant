@@ -24,7 +24,7 @@ pip install -e .            # 或 pip install -r requirements.txt 后源码使�
 默认读 `<repo>/data`，或用环境变量指向别处：
 
 ```bash
-export PA_DATA_ROOT=/path/to/your/data
+export MYQUANT_DATA_ROOT=/path/to/your/data   # 旧变量 PA_DATA_ROOT 仍兼容
 ```
 
 目录结构与每张表的字段见 [docs/data.md](docs/data.md)。
@@ -81,7 +81,7 @@ docs/             usage.md · data.md · api.md
 ## 测试
 
 ```bash
-pytest -q          # 86 passed（纯单元测试，不依赖数据）
+pytest -q          # 纯单元测试，不依赖真实数据；empyrical 为可选交叉验证依赖
 ```
 
 需要真实数据的测试（`asof`、`golden`、`snapshot`、`probe`、`validation`）未随库分发，

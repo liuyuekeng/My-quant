@@ -22,13 +22,15 @@
 │   ├── bars_min5/year=YYYY.parquet
 │   ├── factors_daily.parquet
 │   └── _quality*.parquet
-└── snapshots/snap-*/manifest.json
+└── snapshots/snap-*/
+    ├── manifest.json        # sha256 清单
+    └── data/               # 不可变数据树（硬链接或副本）
 ```
 
-**根目录**默认是 `<repo>/data`；也可用环境变量 `PA_DATA_ROOT` 指定：
+**根目录**默认是 `<repo>/data`；也可用环境变量 `MYQUANT_DATA_ROOT` 指定（旧变量 `PA_DATA_ROOT` 仍兼容）：
 
 ```bash
-export PA_DATA_ROOT=/data/my-etf-data
+export MYQUANT_DATA_ROOT=/data/my-etf-data
 ```
 
 ## 必需 / 可选
@@ -163,7 +165,7 @@ total_factor  ← nav_factor（来自 NAV）/ split_mult（份额折算）
 只准备 `meta/calendar`、`meta/instruments`、`curated/bars_daily`（含 `adj_*`、`tradable`）即可跑；
 
 ```python
-ctx = DataContext.open()         # 读 PA_DATA_ROOT
+ctx = DataContext.open()         # 读 MYQUANT_DATA_ROOT（或 PA_DATA_ROOT）
 ```
 
 （要算池子，再加 `curated/factors_daily`；要日内，再加 `bars_min5`；要公司行为，加 `meta/nav_adj`。）
@@ -179,16 +181,20 @@ build.build_calendar()          # raw/ → meta/calendar
 build.build_curated_daily()     # raw/daily → curated/bars_daily（+ 因子/质量门禁）
 build.build_factors_daily()     # curated.bars_daily → factors_daily
 build.rebuild_curated()         # 日线 + 5min + 因子（全量重建）
-build.make_snapshot()           # 生成快照 manifest（校验指纹）
+build.make_snapshot()           # 生成不可变数据树 + manifest
 ```
 
 ### C. 快照
 
-每次重建后生成 `snapshots/snap-*/manifest.json`（含各文件指纹）。
+`make_snapshot()` 把当前元数据与 curated 数据硬链接（文件系统不支持时复制）
+到 `snapshots/snap-*/data/`，并写 `manifest.json`。之后重建 live 数据不会改动
+快照里的 inode，因此 `open_snapshot` 读的是真正固定的历史数据，而不是当前数据。
 
 ```python
-DataContext.open_snapshot("snap-20261210")   # 校验指纹 → 不匹配就报错
+DataContext.open_snapshot("snap-20261210")   # 校验指纹并打开快照自己的 data/
 ```
+
+旧格式（只有 manifest、没有 `data/`）的快照需要重新生成；`open_snapshot` 会明确报错。
 
 ## 前视（重要）
 

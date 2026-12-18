@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -15,7 +17,7 @@ from pathlib import Path
 import pandas as pd
 
 from .store import (CURATED, DAILY_PARQUET, META, MIN5_PARQUET, QUALITY_FILE,
-                    RAW, atomic_write)
+                    RAW, DataPaths, atomic_write, default_paths)
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -493,59 +495,96 @@ def rebuild_curated(min5_years: list[str] | None = None) -> str:
     return man["snapshot_id"]
 
 
-def make_snapshot(snapshot_id: str | None = None) -> dict:
-    """生成正式快照：每个 curated 文件的 sha256 + 行数 + 覆盖区间。
-
-    快照不做数据副本（磁盘代价太大），而是记录"当时的文件指纹"。
-    复现时校验指纹：对不上就抛 `StaleSnapshot`，而不是悄悄返回当前数据。
-    """
+def _file_sha256(path: Path) -> str:
     import hashlib
+
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _link_or_copy(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        # Hard links are not available on every filesystem.  Correctness of the
+        # snapshot matters more than the extra disk space.
+        shutil.copy2(src, dst)
+
+
+def make_snapshot(snapshot_id: str | None = None,
+                  root: str | Path | None = None) -> dict:
+    """Create an immutable snapshot tree and a sha256 manifest.
+
+    Data files are hard-linked (or copied when linking is unsupported) into
+    ``<root>/snapshots/<id>/data``.  A later rebuild replaces the live files,
+    while the snapshot keeps its own inodes, so ``open_snapshot`` can really
+    read the historical data instead of merely checking the current files.
+    """
     import json
 
-    from .store import SNAP
-
+    paths = DataPaths.from_root(root) if root is not None else default_paths()
     sid = snapshot_id or f"snap-{time.strftime('%Y%m%d-%H%M%S')}"
+    final = paths.snapshot_dir(sid)
+    if final.exists():
+        raise FileExistsError(f"快照已存在：{final}")
+    paths.snapshots.mkdir(parents=True, exist_ok=True)
+    tmp = paths.snapshots / f".tmp-{sid}-{os.getpid()}"
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    snap_data = tmp / "data"
+
+    sources = (
+        sorted(paths.daily.glob("*.parquet"))
+        + sorted(paths.min5.glob("*.parquet"))
+        + [paths.factors]
+        + [paths.calendar, paths.instruments, paths.nav_factor, paths.nav_adj]
+    )
     files = []
-    for f in sorted(list(DAILY_PARQUET.glob("*.parquet"))
-                    + list(MIN5_PARQUET.glob("*.parquet"))
-                    + [CURATED / "factors_daily.parquet"]
-                    + [META / n for n in ("calendar.parquet", "instruments.parquet",
-                                          "nav_factor.parquet")]):
-        if not f.exists():
-            continue
-        h = hashlib.sha256()
-        with f.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-        files.append({"path": str(f.relative_to(ROOT)), "bytes": f.stat().st_size,
-                      "sha256": h.hexdigest()})
-    manifest = {"snapshot_id": sid,
-                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-                "files": files}
-    d = SNAP / sid
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
-    # 复权因子留一份副本（8.7 万行，很小）：下次更新可逐行比对，
-    # 从而在**当天**发现"历史因子被回溯改写"，不必等一个月。
-    nf = META / "nav_factor.parquet"
-    if nf.exists():
-        (d / "nav_factor.parquet").write_bytes(nf.read_bytes())
+    try:
+        for src in sources:
+            if not src.exists():
+                continue
+            rel = src.relative_to(paths.root)
+            dst = snap_data / rel
+            _link_or_copy(src, dst)
+            files.append({"path": rel.as_posix(), "bytes": dst.stat().st_size,
+                          "sha256": _file_sha256(dst)})
+        manifest = {"snapshot_id": sid,
+                    "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    "files": files}
+        (tmp / "manifest.json").write_text(
+            json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Keep the historical factor file at the snapshot root as well; older
+        # drift-checking callers expect it there.
+        if paths.nav_factor.exists():
+            _link_or_copy(paths.nav_factor, tmp / "nav_factor.parquet")
+        os.replace(tmp, final)
+    except Exception:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
     _tick(f"快照 {sid}：{len(files)} 个文件，"
           f"{sum(x['bytes'] for x in files)/1e6:.0f} MB")
     return manifest
 
 
-def check_nav_factor_drift(prev_snapshot_id: str) -> pd.DataFrame:
+def check_nav_factor_drift(prev_snapshot_id: str,
+                           root: str | Path | None = None) -> pd.DataFrame:
     """比对本次与上次快照的复权因子，找出**历史被改写**的部分。
 
     这取代了「等一个月看因子会不会回溯变化」的做法：
     每次更新都自动比对，一旦发现早于上次快照末日的因子发生变化就报警。
     返回空 DataFrame 表示没有漂移。
     """
-    from .store import SNAP
-
-    prev = SNAP / prev_snapshot_id / "nav_factor.parquet"
-    cur = META / "nav_factor.parquet"
+    paths = DataPaths.from_root(root) if root is not None else default_paths()
+    snap = paths.snapshot_dir(prev_snapshot_id)
+    prev = snap / "data" / "meta" / "nav_factor.parquet"
+    if not prev.exists():
+        prev = snap / "nav_factor.parquet"       # snapshots made before this layout
+    cur = paths.nav_factor
     if not prev.exists() or not cur.exists():
         return pd.DataFrame()
     a = pd.read_parquet(prev).rename(columns={"factor": "old"})
@@ -573,27 +612,23 @@ class StaleSnapshot(RuntimeError):
     """快照指纹与当前数据不一致 —— 该快照已不可复现。"""
 
 
-def verify_snapshot(snapshot_id: str) -> dict:
-    import hashlib
+def verify_snapshot(snapshot_id: str, root: str | Path | None = None) -> dict:
     import json
 
-    from .store import SNAP
-
-    mf = SNAP / snapshot_id / "manifest.json"
+    paths = DataPaths.from_root(root) if root is not None else default_paths()
+    snap = paths.snapshot_dir(snapshot_id)
+    mf = snap / "manifest.json"
     if not mf.exists():
         raise FileNotFoundError(f"快照不存在：{snapshot_id}")
-    man = json.loads(mf.read_text())
+    data_root = snap / "data"
+    if not data_root.is_dir():
+        raise FileNotFoundError(
+            f"快照 {snapshot_id} 是旧格式（没有 data/ 目录）；请重新生成快照")
+    man = json.loads(mf.read_text(encoding="utf-8"))
     bad = []
     for rec in man["files"]:
-        f = ROOT / rec["path"]
-        if not f.exists():
-            bad.append(rec["path"])
-            continue
-        h = hashlib.sha256()
-        with f.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-        if h.hexdigest() != rec["sha256"]:
+        f = data_root / rec["path"]
+        if not f.exists() or _file_sha256(f) != rec["sha256"]:
             bad.append(rec["path"])
     if bad:
         raise StaleSnapshot(f"快照 {snapshot_id} 有 {len(bad)} 个文件已变更（例：{bad[:2]}）")

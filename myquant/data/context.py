@@ -4,21 +4,26 @@
 --------
 **策略只能通过 `AsOfView` 看数据。** 它把"未来"物理上裁掉，
 任何越过 `as_of` 的请求直接抛 `LookAheadError`，而不是静默返回。
+如果策略声明了 `lookback()`，视图还会把可用历史限制在该窗口内。
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Sequence
 
 import pandas as pd
 import pyarrow.dataset as ds
 
-from .store import CURATED, DAILY_PARQUET, META, MIN5_PARQUET
+from .store import DataPaths, default_paths
 
 
 class LookAheadError(RuntimeError):
     """请求了 as_of 之后的数据 —— 前视偏差。"""
+
+
+class HistoryLimitError(RuntimeError):
+    """请求了策略声明的 lookback 窗口之前的历史数据。"""
 
 
 @dataclass(frozen=True)
@@ -35,31 +40,55 @@ class Instrument:
 
 
 class DataContext:
-    """只读数据上下文。线程安全（每次查询独立读 parquet）。"""
+    """只读数据上下文。线程安全（每次查询独立读 parquet）。
 
-    def __init__(self, root: Path | None = None) -> None:
-        self._root = root or CURATED
-        self._daily = DAILY_PARQUET
-        self._min5 = MIN5_PARQUET
-        self._meta = META
+    All paths come from an injected :class:`DataPaths`; passing ``root`` opens
+    another data root, and ``open_snapshot`` opens the immutable tree stored in
+    a snapshot rather than silently reading the current data.
+    """
+
+    def __init__(self, root: str | Path | DataPaths | None = None) -> None:
+        if isinstance(root, DataPaths):
+            self.paths = root
+        elif root is not None:
+            self.paths = DataPaths.from_root(root)
+        else:
+            self.paths = default_paths()
+        self._daily = self.paths.daily
+        self._min5 = self.paths.min5
+        self._meta = self.paths.meta
         self._cal: list[int] | None = None
         self._instruments: pd.DataFrame | None = None
 
+    @property
+    def root(self) -> Path:
+        return self.paths.root
+
     # ---------------- 打开 ----------------
     @classmethod
-    def open(cls, root: Path | None = None) -> "DataContext":
+    def open(cls, root: str | Path | DataPaths | None = None) -> "DataContext":
         ctx = cls(root)
         if not ctx._daily.exists():
             raise FileNotFoundError(f"curated 数据不存在：{ctx._daily}，先跑 build_curated")
         return ctx
 
     @classmethod
-    def open_snapshot(cls, snapshot_id: str) -> "DataContext":
-        """按快照打开。**校验文件指纹**，对不上就报错，不静默返回当前数据。"""
+    def open_snapshot(cls, snapshot_id: str,
+                      root: str | Path | DataPaths | None = None) -> "DataContext":
+        """打开某个不可变快照的完整数据副本，而不是当前数据。"""
         from .build import verify_snapshot
 
-        verify_snapshot(snapshot_id)
-        return cls.open()
+        if isinstance(root, DataPaths):
+            base = root
+        elif root is not None:
+            base = DataPaths.from_root(root)
+        else:
+            base = default_paths()
+        verify_snapshot(snapshot_id, root=base.root)
+        snap = base.snapshot_paths(snapshot_id)
+        if not snap.daily.exists():
+            raise FileNotFoundError(f"快照 {snapshot_id} 缺少数据目录：{snap.daily}")
+        return cls(snap)
 
     # ---------------- 元数据 ----------------
     def calendar(self) -> list[int]:
@@ -119,8 +148,8 @@ class DataContext:
     # ---------------- 因子 ----------------
     def factor_frame(self, start: int | None = None, end: int | None = None,
                      code: str | Sequence[str] | None = None) -> pd.DataFrame:
-        """读取逐日因子表（factors_daily）。不截断——策略请走 AsOfView。"""
-        f = CURATED / "factors_daily.parquet"
+        """读取逐日因子表（factors_daily）。不截断——策略请改走 AsOfView。"""
+        f = self.paths.factors
         if not f.exists():
             return pd.DataFrame()
         cond = None
@@ -137,10 +166,9 @@ class DataContext:
         df = ds.dataset(f, format="parquet").to_table(filter=cond).to_pandas()
         return df.sort_values(["date", "code"]).reset_index(drop=True) if len(df) else df
 
-    def factor(self, name: str, as_of: int) -> pd.Series:
-        """滚动因子。窗口只含 as_of 及之前，绝不越界。"""
-        lookback_days = 200
-        df = self.bars(freq="day", end=as_of)
+    @staticmethod
+    def _factor_from_bars(df: pd.DataFrame, name: str) -> pd.Series:
+        """Compute a rolling factor from an already-sliced bar frame."""
         if df.empty:
             return pd.Series(dtype=float)
         if name in ("amt60", "amt_ma60"):
@@ -155,19 +183,52 @@ class DataContext:
             return out.groupby(df["code"]).last()
         raise KeyError(f"未知因子：{name}")
 
+    def factor(self, name: str, as_of: int, start: int | None = None) -> pd.Series:
+        """滚动因子。窗口只含 as_of 及之前，绝不越界。"""
+        return self._factor_from_bars(self.bars(freq="day", start=start, end=as_of), name)
+
     # ---------------- 截断视图 ----------------
-    def asof(self, date: int) -> "AsOfView":
+    def asof(self, date: int, lookback: int | None = None) -> "AsOfView":
         if date not in self.calendar():
             raise ValueError(f"{date} 不是交易日")
-        return AsOfView(self, int(date))
+        return AsOfView(self, int(date), lookback=lookback)
 
 
 class AsOfView:
-    """只能看到 `as_of` 及之前的数据。越界即抛错。"""
+    """只能看到 `as_of` 及之前、且在 `lookback` 窗口内的数据。越界即抛错。"""
 
-    def __init__(self, ctx: DataContext, as_of: int) -> None:
+    def __init__(self, ctx: DataContext, as_of: int, lookback: int | None = None) -> None:
         self._ctx = ctx
         self.as_of = int(as_of)
+        self.lookback = None if lookback is None else max(0, int(lookback))
+        if self.lookback is None:
+            self._history_start: int | None = None
+        else:
+            cal = [d for d in self._ctx.calendar() if d <= self.as_of]
+            if self.lookback > 0 and cal:
+                self._history_start = cal[max(0, len(cal) - self.lookback)]
+            else:
+                self._history_start = self.as_of
+
+    @property
+    def history_start(self) -> int | None:
+        """Earliest date exposed by this view, or None when unlimited."""
+        return self._history_start
+
+    def with_lookback(self, lookback: int | None) -> "AsOfView":
+        """Return a copy of this view with a declared history window."""
+        return AsOfView(self._ctx, self.as_of, lookback=lookback)
+
+    def _bounded_start(self, start: int | None) -> int | None:
+        if self._history_start is None:
+            return start
+        if start is None:
+            return self._history_start
+        if int(start) < self._history_start:
+            raise HistoryLimitError(
+                f"请求 start={start} 早于 lookback={self.lookback} 的窗口 "
+                f"（最早 {self._history_start}）")
+        return int(start)
 
     # ---------------- 行情 ----------------
     def bars(self, code: str | Sequence[str] | None = None, freq: str = "day",
@@ -177,7 +238,9 @@ class AsOfView:
                 f"请求 end={end} 超过 as_of={self.as_of}；这是前视偏差")
         if start is not None and start > self.as_of:
             raise LookAheadError(f"请求 start={start} 超过 as_of={self.as_of}")
-        return self._ctx.bars(code, freq=freq, start=start, end=self.as_of if end is None else end)
+        start = self._bounded_start(start)
+        return self._ctx.bars(code, freq=freq, start=start,
+                              end=self.as_of if end is None else end)
 
     # ---------------- 池子 ----------------
     def universe(self) -> list[str]:
@@ -190,11 +253,12 @@ class AsOfView:
 
     # ---------------- 因子 ----------------
     def factor(self, name: str) -> pd.Series:
-        return self._ctx.factor(name, self.as_of)
+        return self._ctx.factor(name, self.as_of, start=self._history_start)
 
     def factor_frame(self, name: str, start: int | None = None,
                      code: str | Sequence[str] | None = None) -> pd.DataFrame:
         """截至 as_of 的因子时间序列。start 可指定起点，end 恒为 as_of。"""
+        start = self._bounded_start(start)
         df = self._ctx.factor_frame(start=start, end=self.as_of, code=code)
         if len(df) and name not in df.columns:
             raise KeyError(f"因子 {name} 不存在；可用：{[c for c in df.columns if c not in ('code','date')]}")
@@ -210,4 +274,5 @@ class AsOfView:
         return [d for d in self._ctx.calendar() if d <= self.as_of]
 
     def __repr__(self) -> str:
-        return f"AsOfView(as_of={self.as_of})"
+        suffix = "" if self.lookback is None else f", lookback={self.lookback}"
+        return f"AsOfView(as_of={self.as_of}{suffix})"

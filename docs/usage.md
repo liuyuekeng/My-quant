@@ -12,7 +12,7 @@
 
 ```bash
 pip install -e .
-export PA_DATA_ROOT=/path/to/data      # 不设则读 <repo>/data
+export MYQUANT_DATA_ROOT=/path/to/data  # 不设则读 <repo>/data；旧变量 PA_DATA_ROOT 仍兼容
 ```
 
 ```python
@@ -28,7 +28,7 @@ ctx = DataContext.open()                # 缺 curated 会抛 FileNotFoundError
 class MyStrategy:
     name = "my_strategy"                     # 名字
 
-    def lookback(self) -> int:               # 声明窗口（天数）
+    def lookback(self) -> int:               # 声明窗口：最近 N 个交易日（含 as_of）
         return 60
 
     def param_space(self) -> dict:           # 参数空间（可选；Scanner 用）
@@ -44,7 +44,8 @@ class MyStrategy:
 | 方法 | 返回 |
 |---|---|
 | `view.as_of` | 当日 `YYYYMMDD`（只能看到 ≤ 它） |
-| `view.bars(code, freq="day", start, end)` | 行情（`end` 必须 ≤ as_of，越界抛 `LookAheadError`） |
+| `view.history_start` | lookback 允许的最早日期（未声明则为 `None`） |
+| `view.bars(code, freq="day", start, end)` | 行情（`end` 必须 ≤ as_of，越界抛 `LookAheadError`；早于 lookback 窗口抛 `HistoryLimitError`） |
 | `view.universe()` | 当日有 bar 的标的（PIT 安全） |
 | `view.universe_prev()` | 前一交易日 |
 | `view.factor(name)` | `amt60` / `amp60`（滚动，因果） |

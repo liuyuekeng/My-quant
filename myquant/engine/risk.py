@@ -56,7 +56,9 @@ class StopLossWrapper:
             hook(fill)
 
     def lookback(self) -> int:
-        return self.base.lookback() if hasattr(self.base, "lookback") else 1
+        base = self.base.lookback() if hasattr(self.base, "lookback") else 1
+        # The wrapper itself reads a short recent-price window in _px().
+        return max(int(base), 5)
 
     def _px(self, view, code: str) -> float | None:
         cal = view.calendar()

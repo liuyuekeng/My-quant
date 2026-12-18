@@ -16,14 +16,18 @@ class Strategy(Protocol):
     params: BaseModel
 
     def lookback(self) -> int:
-        """声明依赖的窗口长度；引擎据此裁剪 as-of 视图。"""
+        """Declare the required history window (last N trading days, including as_of).
+
+        The daily driver limits the AsOfView to this window; requesting older
+        data raises HistoryLimitError.
+        """
         ...
 
     def param_space(self) -> dict[str, list[Any]]:
         ...
 
-    def targets(self, view) -> dict[str, float]:
-        """返回目标权重（0~1）。具体下单由引擎完成。"""
+    def targets(self, view) -> dict[str, float] | None:
+        """Return target weights (0..1); None means "do not change"."""
         ...
 
 

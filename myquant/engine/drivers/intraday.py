@@ -50,41 +50,99 @@ class StopOrder:
     kind: str = "stop"    # stop = 突破才成交（止损单）；limit = 回落到触发价才成交（止盈单）
 
 
-@dataclass(slots=True)
 class DayWindow:
-    """当日行情视图（numpy 数组）。
+    """Read-only view of the current day up to the current bar (``n``).
 
-    `n` 是**当前 bar 的下标（含）**，策略只能看到 `[:n+1]`。
-    引擎每根 bar 只改 `n`，不做任何复制。
+    The full-day arrays stay private.  Every public array is a view truncated to
+    ``[:n + 1]`` and marked read-only, so a strategy cannot read the closing
+    price from bar 0 or mutate the data used by later bars.  The driver advances
+    ``n`` through the private ``_set_n`` method between strategy callbacks.
     """
 
-    date: int
-    open: np.ndarray
-    high: np.ndarray
-    low: np.ndarray
-    close: np.ndarray
-    volume: np.ndarray
-    amount: np.ndarray
-    hhmm: np.ndarray
-    ts: np.ndarray
-    n: int = 0
+    __slots__ = ("date", "_open", "_high", "_low", "_close", "_volume",
+                 "_amount", "_hhmm", "_ts", "_n")
+
+    def __init__(self, date: int, open: np.ndarray, high: np.ndarray,
+                 low: np.ndarray, close: np.ndarray, volume: np.ndarray,
+                 amount: np.ndarray, hhmm: np.ndarray, ts: np.ndarray,
+                 n: int = 0) -> None:
+        self.date = int(date)
+        self._open = open
+        self._high = high
+        self._low = low
+        self._close = close
+        self._volume = volume
+        self._amount = amount
+        self._hhmm = hhmm
+        self._ts = ts
+        for _arr in (open, high, low, close, volume, amount, hhmm, ts):
+            _arr.flags.writeable = False
+        self._n = 0
+        self._set_n(n)
+
+    @property
+    def n(self) -> int:
+        return self._n
+
+    def _set_n(self, n: int) -> None:
+        n = int(n)
+        if not 0 <= n < len(self._close):
+            raise IndexError(f"DayWindow bar index {n} out of range")
+        self._n = n
+
+    def _view(self, values: np.ndarray) -> np.ndarray:
+        view = values[: self._n + 1]
+        view.flags.writeable = False
+        return view
+
+    @property
+    def open(self) -> np.ndarray:
+        return self._view(self._open)
+
+    @property
+    def high(self) -> np.ndarray:
+        return self._view(self._high)
+
+    @property
+    def low(self) -> np.ndarray:
+        return self._view(self._low)
+
+    @property
+    def close(self) -> np.ndarray:
+        return self._view(self._close)
+
+    @property
+    def volume(self) -> np.ndarray:
+        return self._view(self._volume)
+
+    @property
+    def amount(self) -> np.ndarray:
+        return self._view(self._amount)
+
+    @property
+    def hhmm(self) -> np.ndarray:
+        return self._view(self._hhmm)
+
+    @property
+    def ts(self) -> np.ndarray:
+        return self._view(self._ts)
 
     def __len__(self) -> int:
-        return self.n + 1
+        return self._n + 1
 
     def upto(self, name: str) -> np.ndarray:
-        return getattr(self, name)[: self.n + 1]
+        return getattr(self, name)
 
     def last(self, name: str) -> float:
-        return float(getattr(self, name)[self.n])
+        return float(getattr(self, name)[self._n])
 
     @property
     def price(self) -> float:
-        return float(self.close[self.n])
+        return float(self.close[-1])
 
     @property
     def clock(self) -> int:
-        return int(self.hhmm[self.n])
+        return int(self.hhmm[-1])
 
 
 class IntradayStrategy(Protocol):
@@ -169,6 +227,10 @@ class IntradayDriver:
                 for c in ("open", "high", "low", "close", "volume", "amount")}
         hhmm_all = (bars["ts"].dt.hour * 100 + bars["ts"].dt.minute).to_numpy()
         ts_all = bars["ts"].to_numpy()
+        # Freeze the day slices at the source as well: a strategy that reaches
+        # into the implementation cannot mutate bars used by later fills.
+        for _arr in (*cols.values(), hhmm_all, ts_all):
+            _arr.flags.writeable = False
         bounds = np.flatnonzero(np.r_[True, day_key[1:] != day_key[:-1]])
         ends = np.r_[bounds[1:], len(day_key)]
 
@@ -196,7 +258,7 @@ class IntradayDriver:
             # --- 开盘瞬间可下的单（只能用 open[0] 与盘前信息） ---
             at_open = getattr(strategy, "opening_orders", None)
             if callable(at_open):
-                win.n = 0
+                win._set_n(0)
                 for od in at_open(win, 0, self.base_qty) or []:
                     filled = self._fill_stop(od, win, 0, lot)
                     if filled is None:
@@ -220,8 +282,9 @@ class IntradayDriver:
                 # --- 触价单：用「截至上一根 bar」的信息下单，在本根 bar 内成交 ---
                 emit = getattr(strategy, "pending_orders", None)
                 if callable(emit) and i > 0:
-                    win.n = i - 1
+                    win._set_n(i - 1)
                     batch = list(emit(win, dev, self.base_qty) or [])
+                    win._set_n(i)
                     # D15：同 bar 同标的只允许一个成交。若多张单同时触发
                     # （例如巨幅 bar 同时穿过上下轨），说明该 bar 信息矛盾，
                     # 全部跳过比"任取其一"更诚实。
@@ -252,7 +315,7 @@ class IntradayDriver:
 
                 if i >= n_bars - 1:
                     break
-                win.n = i
+                win._set_n(i)
                 want = int(strategy.decide(win, self.base_qty, dev, int(win.hhmm[i])))
                 delta = want - dev
                 if int(win.hhmm[i]) >= self.no_new_after and delta > 0:
@@ -260,6 +323,9 @@ class IntradayDriver:
                 if delta == 0:
                     continue
 
+                # The strategy has returned; only now may the driver read the
+                # next bar that will actually execute the decision.
+                win._set_n(i + 1)
                 side = "buy" if delta > 0 else "sell"
                 ref = float(win.open[i + 1])
                 if self.pessimistic:
@@ -290,7 +356,7 @@ class IntradayDriver:
                                   "kind": "base_insufficient"})
 
             # 收盘强平（D9）
-            win.n = n_bars - 1
+            win._set_n(n_bars - 1)
             if dev != 0:
                 side = "buy" if dev < 0 else "sell"
                 px = self.cost.exec_price(self.code, side, win.price, self.profile,

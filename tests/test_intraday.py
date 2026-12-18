@@ -147,3 +147,43 @@ def test_session_attribution_uses_per_trip_pnl():
     tab = by_session(trades).set_index("session")
     assert tab.loc["mid", "pnl"] == pytest.approx(10.0)          # 4.10-4.00
     assert tab.loc["close_30m", "pnl"] == pytest.approx(-10.0)   # 3.90-4.00
+
+
+def test_daywindow_exposes_only_current_prefix_and_is_readonly():
+    from myquant.engine.drivers.intraday import DayWindow
+
+    prices = np.array([4.0, 4.1, 4.2], dtype=float)
+    w = DayWindow(
+        date=DAY,
+        open=prices.copy(), high=prices.copy(), low=prices.copy(),
+        close=prices.copy(), volume=np.array([1.0, 1.0, 1.0]),
+        amount=np.array([1.0, 1.0, 1.0]),
+        hhmm=np.array([930, 935, 940], dtype=int),
+        ts=pd.date_range("2024-01-02 09:30", periods=3, freq="5min").to_numpy(),
+        n=0,
+    )
+    assert len(w.close) == 1
+    assert w.close[-1] == pytest.approx(4.0)
+    w._set_n(2)
+    assert len(w.close) == 3
+    assert w.close[-1] == pytest.approx(4.2)
+    with pytest.raises(ValueError):
+        w.close[0] = 99.0
+    with pytest.raises(AttributeError):
+        w.n = 1
+
+
+def test_strategy_cannot_read_future_bars_from_window():
+    prices = [4.0, 4.1, 4.2, 4.3]
+
+    class Record:
+        def __init__(self):
+            self.seen = []
+
+        def decide(self, bars, base_qty, dev_now, hhmm):
+            self.seen.append((bars.n, float(bars.close[-1])))
+            return dev_now
+
+    strat = Record()
+    _driver(_bars(prices)).run(strat, DAY, DAY)
+    assert strat.seen == [(0, 4.0), (1, 4.1), (2, 4.2)]
