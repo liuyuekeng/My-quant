@@ -108,9 +108,9 @@ export MYQUANT_DATA_ROOT=/data/my-etf-data
 |---|---|---|
 | `code` | str | 代码 |
 | `date` | int64 | `YYYYMMDD` |
-| `L_t` | float | 流动性代理 |
-| `amt60` | float | 60 日均成交额（rolling mean） |
-| `amp60` | float | 60 日振幅中位数 `(high−low)/close`（rolling median） |
+| `L_t` | float | 日内路径长度（bp；排除隔夜跳空，优先用 `adj_close`） |
+| `amt60` | float | 60 日均成交额（rolling mean，至少 20 日） |
+| `amp60` | float | 60 日振幅中位数 `(high−low)/close`（rolling median，至少 20 日） |
 | `tick_bp` | float | `tick/close × 1e4` |
 | `close` | float | 收盘价（原始） |
 

@@ -27,11 +27,12 @@ from ..rules import Bar
 
 @dataclass
 class BacktestResult:
-    equity: pd.DataFrame                      # date, equity, cash, positions
+    equity: pd.DataFrame                      # date, equity, cash, n_pos
     fills: pd.DataFrame
     rejected: pd.DataFrame
     turnover: float = 0.0
     fees: float = 0.0
+    actions: dict = field(default_factory=dict)
 
     @property
     def returns(self) -> pd.Series:
@@ -221,4 +222,4 @@ class DailyDriver:
         rej = pd.DataFrame(ledger.rejected)
         turnover = float(fills["notional"].abs().sum()) if len(fills) else 0.0
         fees = float(fills["fee"].sum()) if len(fills) else 0.0
-        return BacktestResult(eq, fills, rej, turnover, fees)
+        return BacktestResult(eq, fills, rej, turnover, fees, self.actions)

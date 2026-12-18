@@ -15,6 +15,7 @@ from typing import Sequence
 import pandas as pd
 import pyarrow.dataset as ds
 
+from .factors import rolling_amp60, rolling_amt60
 from .store import DataPaths, default_paths
 
 
@@ -179,15 +180,9 @@ class DataContext:
         if df.empty:
             return pd.Series(dtype=float)
         if name in ("amt60", "amt_ma60"):
-            w = 60
-            out = (df.sort_values("date").groupby("code")["amount"]
-                     .rolling(w, min_periods=w // 2).mean().reset_index(level=0, drop=True))
-            return out.groupby(df["code"]).last()
-        if name in ("amp60",):
-            df = df.assign(amp=(df["high"] - df["low"]) / df["close"])
-            out = (df.sort_values("date").groupby("code")["amp"]
-                     .rolling(60, min_periods=30).median().reset_index(level=0, drop=True))
-            return out.groupby(df["code"]).last()
+            return rolling_amt60(df).groupby(df["code"]).last()
+        if name == "amp60":
+            return rolling_amp60(df).groupby(df["code"]).last()
         raise KeyError(f"未知因子：{name}")
 
     def factor(self, name: str, as_of: int, start: int | None = None) -> pd.Series:

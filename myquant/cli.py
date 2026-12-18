@@ -84,7 +84,7 @@ def cmd_run(args) -> int:
 
     eq = res.equity
     m = summary(eq.set_index("date")["equity"])
-    trips = round_trips(res.fills)
+    trips = round_trips(res.fills, actions=res.actions)
     ts = trade_stats(trips)
     run_id = args.run_id or runs.new_run_id()
     config = {"strategy": "ma", "code": args.code, "fast": args.fast,

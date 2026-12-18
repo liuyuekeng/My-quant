@@ -14,10 +14,12 @@ import sys
 import time
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 
-from .store import (CURATED, DAILY_PARQUET, META, MIN5_PARQUET, QUALITY_FILE,
-                    RAW, DataPaths, atomic_write, default_paths)
+from .factors import rolling_amp60, rolling_amt60
+from .store import DataPaths, atomic_write, default_paths
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -30,9 +32,10 @@ def _tick(msg: str) -> None:
 # ------------------------------------------------------------------ D1 meta
 def build_calendar() -> pd.DataFrame:
     """交易日历。优先用本地已缓存，缺了再走接口。"""
+    paths = default_paths()
     import adclient
 
-    f = META / "calendar.parquet"
+    f = paths.meta / "calendar.parquet"
     try:
         cal = adclient.calendar(use_cache=False)
         df = pd.DataFrame({"date": [int(x) for x in cal["date"].tolist()]})
@@ -48,12 +51,13 @@ def build_calendar() -> pd.DataFrame:
 
 def build_instruments() -> pd.DataFrame:
     """标的主数据。price_tick / list_day 直接来自官方 code_info。"""
+    paths = default_paths()
     import adclient
 
     info = adclient.code_info("EXTRA_ETF")
     info = info.rename(columns={"code_market": "code"})
 
-    uni_f = RAW / "universe.parquet"
+    uni_f = paths.raw / "universe.parquet"
     if uni_f.exists():
         uni = pd.read_parquet(uni_f)
         info = info.merge(uni[["code", "amt60", "amp60", "px", "data_start"]],
@@ -76,16 +80,17 @@ def build_instruments() -> pd.DataFrame:
             "pre_close", "high_limited", "low_limited", "limit_pct",
             "settlement_lag", "amt60", "amp60", "px", "data_start"]
     info = info[[c for c in keep if c in info.columns]]
-    atomic_write(info, META / "instruments.parquet")
+    atomic_write(info, paths.meta / "instruments.parquet")
     _tick(f"instruments: {len(info)} 只，price_tick={info.price_tick.unique().tolist()}")
     return info
 
 
 def build_adj_factor(batch: int = 200) -> pd.DataFrame:
     """复权因子。注意：这是「后复权」口径，按 code 列展开成长表。"""
+    paths = default_paths()
     import adclient
 
-    codes = pd.read_parquet(META / "instruments.parquet")["code"].tolist()
+    codes = pd.read_parquet(paths.meta / "instruments.parquet")["code"].tolist()
     parts: list[pd.DataFrame] = []
     for i in range(0, len(codes), batch):
         chunk = codes[i:i + batch]
@@ -113,12 +118,12 @@ def build_adj_factor(batch: int = 200) -> pd.DataFrame:
 
     # 只保留上市日之后的行：接口返回的是 1990 起的全历史稠密序列，
     # 1737 只 × 8782 天 ≈ 1500 万行，绝大部分是「上市前恒为 1.0」的噪声。
-    inst = pd.read_parquet(META / "instruments.parquet")[["code", "list_day"]]
+    inst = pd.read_parquet(paths.meta / "instruments.parquet")[["code", "list_day"]]
     out = out.merge(inst, on="code", how="left")
     keep = out["list_day"].isna() | (out["date"] >= out["list_day"].fillna(0))
     out = out[keep].drop(columns=["list_day"]).reset_index(drop=True)
 
-    atomic_write(out, META / "adj_factor.parquet")
+    atomic_write(out, paths.meta / "adj_factor.parquet")
     _tick(f"adj_factor: {len(out):,} 行，{out.code.nunique()} 只"
           f"（已按上市日裁剪）")
     return out
@@ -129,9 +134,10 @@ def build_fund_share(batch: int = 20) -> pd.DataFrame:
 
     只拉「价格出现过 >20% 跳变」的候选代码 —— 全池 1737 只没必要。
     """
+    paths = default_paths()
     import adclient
 
-    ev_f = CURATED / "_split_events.parquet"
+    ev_f = paths.curated / "_split_events.parquet"
     if not ev_f.exists():
         raise SystemExit("缺少 _split_events.parquet，先跑一次 curated + 质检")
     codes = sorted(pd.read_parquet(ev_f)["code"].unique().tolist())
@@ -148,7 +154,7 @@ def build_fund_share(batch: int = 20) -> pd.DataFrame:
 
     out = pd.concat(parts, ignore_index=True)
     out = out.drop(columns=[c for c in ("index",) if c in out.columns])
-    atomic_write(out, META / "fund_share.parquet")
+    atomic_write(out, paths.meta / "fund_share.parquet")
     _tick(f"fund_share: {len(out):,} 行，{out.code.nunique()} 只")
     return out
 
@@ -162,9 +168,10 @@ def build_nav(batch: int = 20, limit: int | None = None) -> pd.DataFrame:
       510500 合并 1.000000 → 0.280325 (×0.280)
       512690 分红 2.000000 → 2.719794 (×1.360, ACCUM_UNIT_DIST=0.35)
     """
+    paths = default_paths()
     import adclient
 
-    codes = pd.read_parquet(META / "instruments.parquet")["code"].tolist()
+    codes = pd.read_parquet(paths.meta / "instruments.parquet")["code"].tolist()
     if limit:
         codes = codes[:limit]
     _tick(f"fund_nav：{len(codes)} 只，每批 {batch}")
@@ -191,7 +198,7 @@ def build_nav(batch: int = 20, limit: int | None = None) -> pd.DataFrame:
 
     out = pd.concat(parts, ignore_index=True).drop_duplicates(["code", "date"])
     out = out.sort_values(["code", "date"]).reset_index(drop=True)
-    atomic_write(out, META / "nav_adj.parquet")
+    atomic_write(out, paths.meta / "nav_adj.parquet")
     _tick(f"nav_adj: {len(out):,} 行，{out.code.nunique()} 只，"
           f"日期 {out.date.min()} ~ {out.date.max()}")
     return out
@@ -207,11 +214,12 @@ def build_nav_factor() -> pd.DataFrame:
       * 份额折算：accum_dist 不变，**次日**才反映到价格（159220 2025-11-07→11-10）
     直接按 nav 日期套用会让折算错位一天，产生假 +100% / −49% 的跳变。
     """
-    nav_f = META / "nav_adj.parquet"
+    paths = default_paths()
+    nav_f = paths.meta / "nav_adj.parquet"
     if not nav_f.exists():
         raise SystemExit("缺少 nav_adj.parquet")
     nav = pd.read_parquet(nav_f)
-    cal = [int(x) for x in pd.read_parquet(META / "calendar.parquet")["date"]]
+    cal = [int(x) for x in pd.read_parquet(paths.meta / "calendar.parquet")["date"]]
     cal = sorted(cal)
     next_td = {d: cal[i + 1] for i, d in enumerate(cal[:-1])}
 
@@ -233,7 +241,7 @@ def build_nav_factor() -> pd.DataFrame:
     out = pd.DataFrame(rows, columns=["code", "eff_date", "factor"])
     out = out.drop_duplicates(["code", "eff_date"], keep="last").sort_values(
         ["code", "eff_date"]).reset_index(drop=True)
-    atomic_write(out, META / "nav_factor.parquet")
+    atomic_write(out, paths.meta / "nav_factor.parquet")
     _tick(f"nav_factor: {len(out):,} 个变更点，{out.code.nunique()} 只")
     return out
 
@@ -241,7 +249,8 @@ def build_nav_factor() -> pd.DataFrame:
 # ------------------------------------------------------------------ D2 curated
 def build_curated_daily() -> pd.DataFrame:
     """raw/daily → curated/bars_daily（按年分区）+ 质量门禁结果。"""
-    files = sorted((RAW / "daily").glob("*.parquet"))
+    paths = default_paths()
+    files = sorted((paths.raw / "daily").glob("*.parquet"))
     if not files:
         raise SystemExit("raw/daily 为空，先跑 bulk.py daily")
     _tick(f"curated daily：读取 {len(files)} 个 raw 文件")
@@ -262,7 +271,7 @@ def build_curated_daily() -> pd.DataFrame:
     _tick(f"  合并后 {len(df):,} 行")
 
     # 复权：后复权因子 as-of。缺失的因子填 1.0（新股无分红）
-    adjf = META / "adj_factor.parquet"
+    adjf = paths.meta / "adj_factor.parquet"
     if adjf.exists():
         a = pd.read_parquet(adjf)
         df = df.merge(a, on=["code", "date"], how="left")
@@ -272,7 +281,7 @@ def build_curated_daily() -> pd.DataFrame:
 
     # 份额折算因子：官方 adj_factor 不覆盖拆分，用 fund_share 确认的事件补齐。
     # 事件锚在**价格跳变日**，从该日起乘上份额比。
-    ev_f = CURATED / "_split_events.parquet"
+    ev_f = paths.curated / "_split_events.parquet"
     df["split_mult"] = 1.0
     if ev_f.exists():
         ev = pd.read_parquet(ev_f)
@@ -289,7 +298,7 @@ def build_curated_daily() -> pd.DataFrame:
 
     # ---- 权威复权因子：NAV_ADJ_FACTOR（覆盖分红 + 份额折算）----
     # 官方 adj_factor 对 ETF 恒为 1.0，不能用；份额折算只是它的一个子集。
-    nav_f = META / "nav_factor.parquet"
+    nav_f = paths.meta / "nav_factor.parquet"
     if nav_f.exists():
         nf = pd.read_parquet(nav_f).sort_values("eff_date")
         nav_codes = set(nf["code"].unique())
@@ -319,12 +328,12 @@ def build_curated_daily() -> pd.DataFrame:
             "adj_open", "adj_high", "adj_low", "adj_close", "tradable"]
     df = df[keep]
 
-    DAILY_PARQUET.mkdir(parents=True, exist_ok=True)
-    for old in DAILY_PARQUET.glob("*.parquet"):
+    paths.daily.mkdir(parents=True, exist_ok=True)
+    for old in paths.daily.glob("*.parquet"):
         old.unlink()
     for y, g in df.groupby(df["date"] // 10000):
-        atomic_write(g.reset_index(drop=True), DAILY_PARQUET / f"year={int(y)}.parquet")
-    _tick(f"  → {DAILY_PARQUET}（{df.date.nunique()} 个交易日，"
+        atomic_write(g.reset_index(drop=True), paths.daily / f"year={int(y)}.parquet")
+    _tick(f"  → {paths.daily}（{df.date.nunique()} 个交易日，"
           f"{df.code.nunique()} 只，{len(df):,} 行）")
     return df
 
@@ -335,13 +344,14 @@ def build_curated_min5(years: list[str] | None = None) -> pd.DataFrame:
     复权口径与日线**强制一致**：直接复用 bars_daily 的 total_factor（按 code+date 对齐），
     避免两个频率各算一套因子导致"同一天日线涨、分钟线跌"这种自相矛盾。
     """
-    src = RAW / "min5"
+    paths = default_paths()
+    src = paths.raw / "min5"
     files = sorted(src.glob("*.parquet"))
     if not files:
         raise SystemExit("raw/min5 为空")
     _tick(f"curated min5：读取 {len(files)} 个 raw 文件")
 
-    daily = pd.read_parquet(DAILY_PARQUET, columns=["code", "date", "total_factor"])
+    daily = pd.read_parquet(paths.daily, columns=["code", "date", "total_factor"])
     _tick(f"  因子查找表 {len(daily):,} 行")
 
     by_year: dict[str, list[Path]] = {}
@@ -349,12 +359,12 @@ def build_curated_min5(years: list[str] | None = None) -> pd.DataFrame:
         y = f.stem.split("__")[1]
         by_year.setdefault(y, []).append(f)
 
-    MIN5_PARQUET.mkdir(parents=True, exist_ok=True)
+    paths.min5.mkdir(parents=True, exist_ok=True)
     if years:
         by_year = {y: v for y, v in by_year.items() if y in years}
         _tick(f"  仅重建年份：{sorted(by_year)}")
     else:
-        for old in MIN5_PARQUET.glob("*.parquet"):
+        for old in paths.min5.glob("*.parquet"):
             old.unlink()
 
     total = 0
@@ -377,7 +387,7 @@ def build_curated_min5(years: list[str] | None = None) -> pd.DataFrame:
         keep = ["code", "date", "ts", "open", "high", "low", "close", "volume",
                 "amount", "total_factor", "adj_open", "adj_high", "adj_low", "adj_close"]
         df = df[[c for c in keep if c in df.columns]]
-        atomic_write(df, MIN5_PARQUET / f"year={y}.parquet")
+        atomic_write(df, paths.min5 / f"year={y}.parquet")
         total += len(df)
         _tick(f"  {y}: {len(df):,} 行 / {df.code.nunique()} 只 → year={y}.parquet")
     _tick(f"min5 合计 {total:,} 行")
@@ -386,8 +396,9 @@ def build_curated_min5(years: list[str] | None = None) -> pd.DataFrame:
 
 def run_quality_min5(sample_days: int = 40) -> pd.DataFrame:
     """5min 质检：每日 bar 数 + 与日线的聚合一致性。"""
+    paths = default_paths()
     _tick("5min 质量门禁…")
-    files = sorted(MIN5_PARQUET.glob("*.parquet"))
+    files = sorted(paths.min5.glob("*.parquet"))
     if not files:
         raise SystemExit("curated min5 为空")
 
@@ -403,11 +414,11 @@ def run_quality_min5(sample_days: int = 40) -> pd.DataFrame:
     _tick(f"  bar 数分布(前 6): {dict(dist.head(6))}；完整 48 根占比 {full/len(cnt):.2%}")
 
     # 2) 聚合一致性：抽若干天，比对 5min 合计 vs 日线
-    daily = pd.read_parquet(DAILY_PARQUET, columns=["code", "date", "volume", "amount"])
+    daily = pd.read_parquet(paths.daily, columns=["code", "date", "volume", "amount"])
     day_list = sorted(cnt["date"].unique())[-sample_days:]
     diffs = []
     for y in sorted({str(d // 10000) for d in day_list}):
-        f = MIN5_PARQUET / f"year={y}.parquet"
+        f = paths.min5 / f"year={y}.parquet"
         if not f.exists():
             continue
         m = pd.read_parquet(f, columns=["code", "date", "volume", "amount"])
@@ -431,10 +442,29 @@ def run_quality_min5(sample_days: int = 40) -> pd.DataFrame:
             "amt_diff_p99": [float(d.da.quantile(0.99))],
             "full_bar_ratio": [full / len(cnt)],
         })
-        atomic_write(q, CURATED / "_quality_min5.parquet")
+        atomic_write(q, paths.curated / "_quality_min5.parquet")
         _tick(f"  聚合一致性：成交量中位差 {float(d.dv.median()):.2%}，"
               f"P99 {float(d.dv.quantile(0.99)):.2%}；成交额中位差 {float(d.da.median()):.2%}")
     return q
+
+
+def _intraday_path_lengths(bars: pd.DataFrame) -> pd.DataFrame:
+    """Intraday path length per (code, date), excluding the overnight gap.
+
+    The first 5-minute bar of a day has no intraday predecessor and is not
+    counted.  Adjusted closes are used when available so splits do not create a
+    fake overnight jump.
+    """
+    if bars.empty:
+        return pd.DataFrame(columns=["code", "date", "L_t"])
+    price_col = "adj_close" if "adj_close" in bars.columns else "close"
+    ordered = bars.sort_values(["code", "date", "ts"])
+    prev = ordered.groupby(["code", "date"])[price_col].shift(1)
+    lr = np.log(ordered[price_col] / prev).abs()
+    out = (ordered.assign(_lr=lr).groupby(["code", "date"])["_lr"]
+           .sum(min_count=1).rename("L_t").reset_index())
+    out["L_t"] = out["L_t"] * 10000
+    return out
 
 
 def build_factors_daily() -> pd.DataFrame:
@@ -443,49 +473,46 @@ def build_factors_daily() -> pd.DataFrame:
     `L_t = Σ|ln(P_i/P_{i-1})| × 10000`（bp），i 为 5min bar —— D13 的核心指标。
     注意：它依赖采样频率，5min 口径必须与 D13 的阈值一起标定。
     """
-    import numpy as np
-
+    paths = default_paths()
     _tick("构建逐日因子…")
     parts = []
-    for f in sorted(MIN5_PARQUET.glob("*.parquet")):
-        d = pd.read_parquet(f, columns=["code", "date", "ts", "close"])
-        d = d.sort_values(["code", "ts"])
-        d["lr"] = np.log(d["close"] / d.groupby("code")["close"].shift(1)).abs()
-        # 每日首根 bar 的收益没有前值，不计入
-        g = d.groupby(["code", "date"], as_index=False).agg(L_t=("lr", "sum"))
-        g["L_t"] = g["L_t"] * 10000
+    for f in sorted(paths.min5.glob("*.parquet")):
+        names = set(pq.read_schema(f).names)
+        cols = ["code", "date", "ts", "close"]
+        if "adj_close" in names:
+            cols.append("adj_close")
+        d = pd.read_parquet(f, columns=cols)
+        g = _intraday_path_lengths(d)
         parts.append(g)
         _tick(f"  {f.name}: {len(g):,} 个标的日")
     L = pd.concat(parts, ignore_index=True).sort_values(["code", "date"])
 
-    daily = pd.read_parquet(DAILY_PARQUET,
+    daily = pd.read_parquet(paths.daily,
                             columns=["code", "date", "close", "high", "low", "amount"])
     daily = daily.merge(L, on=["code", "date"], how="left")
 
-    inst = pd.read_parquet(META / "instruments.parquet")[["code", "price_tick"]]
+    inst = pd.read_parquet(paths.meta / "instruments.parquet")[["code", "price_tick"]]
     daily = daily.merge(inst, on="code", how="left")
     daily["price_tick"] = daily["price_tick"].fillna(0.001)
     daily["tick_bp"] = daily["price_tick"] / daily["close"] * 10000
 
     daily = daily.sort_values(["code", "date"])
-    daily["amt60"] = (daily.groupby("code")["amount"]
-                        .transform(lambda x: x.rolling(60, min_periods=20).mean()))
-    daily["amp"] = (daily["high"] - daily["low"]) / daily["close"]
-    daily["amp60"] = (daily.groupby("code")["amp"]
-                        .transform(lambda x: x.rolling(60, min_periods=20).median()))
+    daily["amt60"] = rolling_amt60(daily)
+    daily["amp60"] = rolling_amp60(daily)
 
     out = daily[["code", "date", "L_t", "amt60", "amp60", "tick_bp", "close"]]
-    atomic_write(out, CURATED / "factors_daily.parquet")
+    atomic_write(out, paths.curated / "factors_daily.parquet")
     _tick(f"factors_daily: {len(out):,} 行")
     return out
 
 
 def rebuild_curated(min5_years: list[str] | None = None) -> str:
     """raw 更新之后重建 curated + 因子 + 快照。全离线，不碰接口。"""
+    paths = default_paths()
     _tick("重建 curated…")
     df = build_curated_daily()
     run_quality(df)
-    if MIN5_PARQUET.exists() and any(MIN5_PARQUET.glob("*.parquet")):
+    if paths.min5.exists() and any(paths.min5.glob("*.parquet")):
         build_curated_min5(years=min5_years)
         run_quality_min5()
         build_factors_daily()
@@ -638,6 +665,7 @@ def verify_snapshot(snapshot_id: str, root: str | Path | None = None) -> dict:
 # ------------------------------------------------------------------ 质量门禁
 def run_quality(df: pd.DataFrame) -> pd.DataFrame:
     """按 (code, date) 产出质量状态。检查项见设计 §6。"""
+    paths = default_paths()
     _tick("质量门禁…")
     rows = []
 
@@ -674,7 +702,7 @@ def run_quality(df: pd.DataFrame) -> pd.DataFrame:
         "coverage_min": [int(per_day.n_codes.min())],
         "coverage_max": [int(per_day.n_codes.max())],
     })
-    atomic_write(out, QUALITY_FILE)
+    atomic_write(out, paths.quality)
     _tick(f"  重复={dup} 异常跳变={len(jump)} 涨跌停={limit_days} 零成交异动={len(zero_vol)} "
           f"每日标的数 {per_day.n_codes.min()}~{per_day.n_codes.max()}")
     if len(jump):

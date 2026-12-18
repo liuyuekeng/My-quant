@@ -73,6 +73,17 @@ def test_illiquid_rejected_by_order_size():
     assert "bar额" in res.table.iloc[0]["reason"]
 
 
+def test_daily_policy_uses_daily_amount_not_48_bars():
+    rows = [{"code": "DAILY", "date": 20250101 + d, "amp60": 0.03,
+             "tick_bp": 2.0, "amt60": 3e6, "L_t": 500.0} for d in range(300)]
+    daily = ScreenPolicy(name="daily", capture_floor=0.15, order_notional=200_000,
+                         participation=0.10, bar_share=1.0, bars_per_day=1)
+    intraday = ScreenPolicy(name="intraday", capture_floor=0.15, order_notional=200_000,
+                            participation=0.10, bar_share=1.0, bars_per_day=48)
+    assert screen(FakeCtx(rows), daily).table.iloc[0]["passed"]
+    assert not screen(FakeCtx(rows), intraday).table.iloc[0]["passed"]
+
+
 def test_report_shows_watch_code_reason():
     ctx = _factors([("588000.SH", 0.0289, 6.5), ("NOISE", 0.001, 20.0)])
     res = screen(ctx, ScreenPolicy(name="t", capture_floor=0.15))

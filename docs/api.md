@@ -33,7 +33,7 @@
 
 | 对象 | 说明 |
 |---|---|
-| `ScreenPolicy` | 筛选假设（`capture_floor`、`safety`、`min_trades`、`order_notional`、`participation`、`bar_share`、`lookback_days`…）|
+| `ScreenPolicy` | 筛选假设（`capture_floor`、`safety`、`min_trades`、`order_notional`、`participation`、`bar_share`、`bars_per_day`、`lookback_days`…）|
 | `build_candidates(ctx, lookback_days=250)` | 计算机会 / 成本 |
 | `screen(ctx, policy, opportunity_col=…)` | 返回 `ScreenResult`（带**逐条判定理由**） |
 | `refine_history(res, ctx, min_days, …)` | 对幸存者做真实覆盖校验 |
@@ -96,7 +96,7 @@
 | 对象 | 说明 |
 |---|---|
 | `DailyDriver(ctx, profile, cost=None, cash=1e6, participation=0.1, fill_price="open", fill_mode="touch", share_cache=None)` | 日频驱动（`fill_price` 可选 `open`/`close`） |
-| `.run(strategy, start, end) → BacktestResult` | `equity / fills / rejected / turnover / fees` |
+| `.run(strategy, start, end) → BacktestResult` | `equity / fills / rejected / turnover / fees / actions` |
 | `IntradayDriver(ctx, profile, cost=None, code=…, base_qty=0, participation=0.1, no_new_after=1430, stop_model="trigger", …)` | 日内 BaseHold-T 驱动（使用日线昨收/`tradable` 做涨跌停与停牌检查，并按 profile 结算延迟限制当日可卖底仓） |
 | `StopOrder` | 触价单（在 `myquant.engine.drivers.intraday`） |
 
@@ -113,7 +113,7 @@
 
 - `performance`：`to_returns`、`ann_return`、`cagr`、`ann_vol`、`sharpe`、`downside_vol`、`sortino`、
   `drawdown_series`、`max_drawdown`、`max_drawdown_duration`、`calmar`、`ulcer`、`var_cvar`、`summary`
-- `trades`：`RoundTrip`、`round_trips(fills)`、`trade_stats(trips)`
+- `trades`：`RoundTrip`、`round_trips(fills, actions=None)`（传入 `actions` 时按拆分/分红调整）、`trade_stats(trips)`
 - `intraday`：`t_round_trips`、`excursions`、`by_session`、`exposure_stats`、`t_summary`
 - `risk`：`stop_slippage`
 - `report`：`render`、`write(path, equity, trades=None, meta=None)`（自包含 HTML/SVG）

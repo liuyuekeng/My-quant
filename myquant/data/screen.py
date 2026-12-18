@@ -47,6 +47,7 @@ class ScreenPolicy:
     order_notional: float = 200_000  # 单笔目标名义金额
     participation: float = 0.10      # 参与率上限
     bar_share: float = 0.50          # 目标 bar 至少占日均 bar 成交额的比例
+    bars_per_day: int = 48           # 5min 策略 48 根；日频策略应设为 1
     lookback_days: int = 250         # 估计机会/成本用的回看窗口
     min_days_required: int | None = None
 
@@ -123,7 +124,7 @@ def screen(ctx, policy: ScreenPolicy,
         ok_econ = bool(np.isfinite(need_opp) and getattr(r, opportunity_col) >= need_opp)
 
         # 流动性：单笔订单必须能被目标 bar 吸收
-        bar_amt = r.amt60 / 48.0 * policy.bar_share
+        bar_amt = r.amt60 / max(int(policy.bars_per_day), 1) * policy.bar_share
         ok_liq = bool(bar_amt * policy.participation >= policy.order_notional)
 
         reasons = []

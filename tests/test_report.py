@@ -32,9 +32,9 @@ def test_report_structure(equity):
 
 def test_round_trips_fifo():
     fills = pd.DataFrame([
-        {"code": "X", "side": "buy", "date": 1, "qty": 100, "price": 4.0, "fee": 0.0, "tag": ""},
-        {"code": "X", "side": "buy", "date": 2, "qty": 100, "price": 4.2, "fee": 0.0, "tag": ""},
-        {"code": "X", "side": "sell", "date": 3, "qty": 150, "price": 4.5, "fee": 0.0, "tag": ""},
+        {"code": "X", "side": "buy", "date": 20240101, "qty": 100, "price": 4.0, "fee": 0.0, "tag": ""},
+        {"code": "X", "side": "buy", "date": 20240102, "qty": 100, "price": 4.2, "fee": 0.0, "tag": ""},
+        {"code": "X", "side": "sell", "date": 20240103, "qty": 150, "price": 4.5, "fee": 0.0, "tag": ""},
     ])
     trips = round_trips(fills)
     assert len(trips) == 2
@@ -44,10 +44,10 @@ def test_round_trips_fifo():
 
 def test_trade_stats_basic():
     fills = pd.DataFrame([
-        {"code": "X", "side": "buy", "date": 1, "qty": 100, "price": 4.0, "fee": 0.0, "tag": ""},
-        {"code": "X", "side": "sell", "date": 2, "qty": 100, "price": 4.4, "fee": 0.0, "tag": ""},
-        {"code": "X", "side": "buy", "date": 3, "qty": 100, "price": 4.0, "fee": 0.0, "tag": ""},
-        {"code": "X", "side": "sell", "date": 4, "qty": 100, "price": 3.8, "fee": 0.0, "tag": ""},
+        {"code": "X", "side": "buy", "date": 20240101, "qty": 100, "price": 4.0, "fee": 0.0, "tag": ""},
+        {"code": "X", "side": "sell", "date": 20240102, "qty": 100, "price": 4.4, "fee": 0.0, "tag": ""},
+        {"code": "X", "side": "buy", "date": 20240103, "qty": 100, "price": 4.0, "fee": 0.0, "tag": ""},
+        {"code": "X", "side": "sell", "date": 20240104, "qty": 100, "price": 3.8, "fee": 0.0, "tag": ""},
     ])
     st = trade_stats(round_trips(fills))
     assert st["n"] == 2

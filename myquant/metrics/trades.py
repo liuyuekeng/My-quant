@@ -10,9 +10,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
+from typing import Mapping
 
 import numpy as np
 import pandas as pd
+
+
+def _yyyymmdd(value: int) -> date:
+    n = int(value)
+    year, rest = divmod(n, 10000)
+    month, day = divmod(rest, 100)
+    return date(year, month, day)
 
 
 @dataclass
@@ -41,19 +50,33 @@ class RoundTrip:
 
     @property
     def holding_days(self) -> int:
-        return self.exit_date - self.entry_date
+        """Calendar days held (not the raw YYYYMMDD integer difference)."""
+        return (_yyyymmdd(self.exit_date) - _yyyymmdd(self.entry_date)).days
 
 
-def round_trips(fills: pd.DataFrame) -> pd.DataFrame:
-    """把成交明细配对成一笔笔完整交易。"""
+def round_trips(fills: pd.DataFrame,
+                actions: Mapping[str, Mapping[int, list[tuple[str, float, float]]]] | None = None
+                ) -> pd.DataFrame:
+    """把成交明细配对成一笔笔完整交易。
+
+    When ``actions`` is supplied (the same mapping returned by
+    ``load_actions``), split ratios and cash dividends are applied to open lots
+    in event order.  The reported ``qty``/``entry_px`` are then split/dividend
+    adjusted, so ``gross``/``net``/``ret`` include those corporate actions.
+    """
     cols = ["code", "entry_date", "exit_date", "qty", "entry_px", "exit_px",
             "fee", "tag", "gross", "net", "ret", "holding_days"]
     if fills is None or len(fills) == 0:
         return pd.DataFrame(columns=cols)
 
-    f = fills.sort_values(["date", "code"]).reset_index(drop=True)
+    f = fills.sort_values(["date", "code"], kind="mergesort").reset_index(drop=True)
     queues: dict[str, list[dict]] = {}
     out: list[RoundTrip] = []
+    action_map: dict[str, list[tuple[int, list[tuple[str, float, float]]]]] = {}
+    for code, days in (actions or {}).items():
+        action_map[str(code)] = sorted(
+            (int(day), list(events)) for day, events in days.items())
+    action_pos: dict[str, int] = {}
 
     for _, row in f.iterrows():
         code = str(row["code"])
@@ -61,11 +84,29 @@ def round_trips(fills: pd.DataFrame) -> pd.DataFrame:
         qty = int(row["qty"])
         px = float(row["price"])
         fee = float(row["fee"])
+        fill_date = int(row["date"])
         q = queues.setdefault(code, [])
 
+        # Apply corporate actions in date order before this fill, matching the
+        # Ledger's "actions at the start of the day" timing.
+        pos = action_pos.get(code, 0)
+        events_list = action_map.get(code, [])
+        while pos < len(events_list) and events_list[pos][0] <= fill_date:
+            _, events = events_list[pos]
+            for kind, ratio, cash in events:
+                for lot in q:
+                    if kind == "split" and ratio > 0:
+                        lot["qty"] = int(round(lot["qty"] * ratio))
+                        lot["px"] /= ratio
+                    elif kind == "dividend":
+                        lot["px"] -= float(cash)
+                q[:] = [lot for lot in q if lot["qty"] > 0]
+            pos += 1
+        action_pos[code] = pos
+
         if side == "buy":
-            q.append({"date": int(row["date"]), "qty": qty, "px": px,
-                      "fee_per": fee / qty if qty else 0.0, "tag": str(row.get("tag", ""))})
+            q.append({"date": fill_date, "qty": qty, "px": px,
+                      "fee_total": fee, "tag": str(row.get("tag", ""))})
             continue
 
         left = qty
@@ -73,10 +114,12 @@ def round_trips(fills: pd.DataFrame) -> pd.DataFrame:
         while left > 0 and q:
             lot = q[0]
             take = min(lot["qty"], left)
+            buy_fee = lot["fee_total"] * (take / lot["qty"]) if lot["qty"] else 0.0
+            lot["fee_total"] -= buy_fee
             out.append(RoundTrip(
-                code=code, entry_date=lot["date"], exit_date=int(row["date"]),
+                code=code, entry_date=lot["date"], exit_date=fill_date,
                 qty=take, entry_px=lot["px"], exit_px=px,
-                fee=take * (lot["fee_per"] + fee_per_sell),
+                fee=buy_fee + take * fee_per_sell,
                 tag=lot["tag"] or str(row.get("tag", "")),
             ))
             lot["qty"] -= take

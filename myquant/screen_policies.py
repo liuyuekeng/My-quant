@@ -17,10 +17,11 @@ INTRADAY_5M = ScreenPolicy(
     order_notional=200_000,
     participation=0.10,
     bar_share=0.50,
+    bars_per_day=48,
     lookback_days=250,
 )
 
-# 日频策略：机会 = 日均绝对收益
+# 日频策略：机会代理暂用 60 日振幅（amp60），流动性按日成交额计算。
 DAILY = ScreenPolicy(
     name="daily",
     capture_floor=0.05,
@@ -30,6 +31,7 @@ DAILY = ScreenPolicy(
     order_notional=200_000,
     participation=0.10,
     bar_share=1.0,
+    bars_per_day=1,
     lookback_days=250,
 )
 

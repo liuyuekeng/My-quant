@@ -101,6 +101,7 @@ res = drv.run(MyStrategy(), 20240102, 20241231)
 | `rejected` | `code, date, side, qty, reason` |
 | `turnover` | 成交额（单边合计） |
 | `fees` | 费用合计 |
+| `actions` | 公司行为事件（供 `round_trips(..., actions=...)` 使用） |
 
 **成本模型**：`exec_price = reference ± (spread_ticks + slippage_ticks)×tick`（reference 为 `fill_price` 选定的 open/close），对齐 tick 网格（不利方向）；
 `fees` 由 profile 给（ETF 佣金默认 0.5bp/边）。`CostModel(impact_coef=…)` 可开冲击项。
@@ -115,12 +116,13 @@ from myquant.metrics.report import write
 eq = res.equity.set_index("date")["equity"]
 m  = summary(eq)                    # cagr, ann_return, ann_vol, sharpe, sortino,
                                     # calmar, max_drawdown, ulcer, var95, cvar95
-trips = round_trips(res.fills)
+trips = round_trips(res.fills, actions=res.actions)
 ts    = trade_stats(trips)
 write("report.html", res.equity, trips, {"strategy": "my_strategy"})
 ```
 
 `summary` 的 `PPY` 默认 **252**（A 股约 242，可传 `ppy=242`）。
+`round_trips` 传入 `actions=res.actions` 时会按拆分/分红调整；`holding_days` 是日历天。
 
 ## 5. 验证 / 抗过拟合
 
