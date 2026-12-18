@@ -6,7 +6,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.validation.registry import TrialRegistry, config_hash
+from myquant.validation.registry import TrialRegistry, config_hash
 
 
 @pytest.fixture()

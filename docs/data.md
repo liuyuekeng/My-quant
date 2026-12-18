@@ -119,7 +119,7 @@ export PA_DATA_ROOT=/data/my-etf-data
 | `is_ex_div` | 是否除权除息 |
 | `accum_dist` | 累计分红（由因子变化推导送股/分红） |
 
-`pa/engine/actions.py::load_actions` 从这里**重建事件**：`accum_dist` 增加 → 分红（现金），
+`myquant/engine/actions.py::load_actions` 从这里**重建事件**：`accum_dist` 增加 → 分红（现金），
 `nav_adj` 突变 → 份额折算（次日生效）。
 
 ### `meta/nav_factor.parquet`
@@ -153,7 +153,7 @@ total_factor  ← nav_factor（来自 NAV）/ split_mult（份额折算）
 
 - 涨跌停、成交价、估值：**原始价**；
 - 信号、统计：**`adj_*`**；
-- 公司行为（分红/拆分）由 `nav_adj` 重建（`pa/engine/actions.py`），
+- 公司行为（分红/拆分）由 `nav_adj` 重建（`myquant/engine/actions.py`），
   引擎的账本据此调整份额 / 现金 —— **不要再用 `adj_*` 去算成交和估值**，否则分红算两次。
 
 ## 如何提供自己的数据（三条路）
@@ -170,10 +170,10 @@ ctx = DataContext.open()         # 读 PA_DATA_ROOT
 
 ### B. 走构建流水线
 
-`pa.data.build` 把 raw → meta / curated 全离线跑完（不碰接口）：
+`myquant.data.build` 把 raw → meta / curated 全离线跑完（不碰接口）：
 
 ```python
-from pa.data import build
+from myquant.data import build
 
 build.build_calendar()          # raw/ → meta/calendar
 build.build_curated_daily()     # raw/daily → curated/bars_daily（+ 因子/质量门禁）
@@ -203,4 +203,4 @@ DataContext.open_snapshot("snap-20261210")   # 校验指纹 → 不匹配就报�
 | `AsOfView` | `end > as_of` 抛 `LookAheadError`，但**只对走 view 的调用生效** |
 
 严格的"无前视"需要 **point-in-time 原始数据**（当时的复权因子、退市名单、成分），
-本框架不提供；只能靠纪律 + 探针（`pa.validation.probe`）降风险。
+本框架不提供；只能靠纪律 + 探针（`myquant.validation.probe`）降风险。

@@ -9,9 +9,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.engine import AStockETFProfile
-from pa.engine.cost import CostModel
-from pa.engine.drivers.intraday import IntradayDriver
+from myquant.engine import AStockETFProfile
+from myquant.engine.cost import CostModel
+from myquant.engine.drivers.intraday import IntradayDriver
 
 CODE = "510300.SH"
 DAY = 20240102
@@ -130,7 +130,7 @@ def test_t_ledger_cash_flow_identity():
 
 
 def test_session_attribution_uses_per_trip_pnl():
-    from pa.metrics.intraday import by_session, t_round_trips
+    from myquant.metrics.intraday import by_session, t_round_trips
 
     trades = pd.DataFrame([
         {"code": CODE, "date": DAY, "ts": pd.Timestamp("2024-01-02 09:35"),

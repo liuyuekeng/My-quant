@@ -9,7 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.data.screen import ScreenPolicy, _round_trip_cost_bp, build_candidates, report, screen
+from myquant.data.screen import ScreenPolicy, _round_trip_cost_bp, build_candidates, report, screen
 
 
 class FakeCtx:

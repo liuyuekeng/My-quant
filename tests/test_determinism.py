@@ -13,12 +13,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.engine import AStockETFProfile
-from pa.engine.cost import CostModel
-from pa.engine.drivers.daily import DailyDriver
-from pa.engine.ledger import Ledger
-from pa.engine.order import Order, OrderBook, try_fill
-from pa.engine.rules import Bar
+from myquant.engine import AStockETFProfile
+from myquant.engine.cost import CostModel
+from myquant.engine.drivers.daily import DailyDriver
+from myquant.engine.ledger import Ledger
+from myquant.engine.order import Order, OrderBook, try_fill
+from myquant.engine.rules import Bar
 
 
 def _ledger():

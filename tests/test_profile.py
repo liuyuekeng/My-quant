@@ -8,7 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.engine import AStockETFProfile, MarketProfile, T0PaperProfile
+from myquant.engine import AStockETFProfile, MarketProfile, T0PaperProfile
 
 
 @pytest.fixture()
@@ -75,7 +75,7 @@ def test_available_qty_kernel_formula_is_profile_agnostic():
 
 def test_limit_pct_from_instruments():
     """科创/创业板相关 ETF 是 20% 限幅，不能一律按 10%。"""
-    from pa.engine.profile import AStockETFProfile
+    from myquant.engine.profile import AStockETFProfile
 
     p = AStockETFProfile(limit_pct={"588000.SH": 0.20, "510300.SH": 0.10})
     lo, hi = p.price_limits("588000.SH", 1.000)
@@ -85,7 +85,7 @@ def test_limit_pct_from_instruments():
 
 
 def test_profile_from_instruments_frame():
-    from pa.engine.profile import AStockETFProfile
+    from myquant.engine.profile import AStockETFProfile
 
     df = pd.DataFrame({"code": ["588000.SH", "510300.SH"],
                        "price_tick": [0.001, 0.001],

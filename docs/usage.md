@@ -16,13 +16,13 @@ export PA_DATA_ROOT=/path/to/data      # 不设则读 <repo>/data
 ```
 
 ```python
-from pa.data import DataContext
+from myquant.data import DataContext
 ctx = DataContext.open()                # 缺 curated 会抛 FileNotFoundError
 ```
 
 ## 2. 写一个策略
 
-框架只要求一个**鸭子类型**（`pa/engine/strategy.py::Strategy`）：
+框架只要求一个**鸭子类型**（`myquant/engine/strategy.py::Strategy`）：
 
 ```python
 class MyStrategy:
@@ -72,9 +72,9 @@ class MyStrategy:
 ## 3. 跑回测
 
 ```python
-from pa.engine import AStockETFProfile
-from pa.engine.cost import CostModel
-from pa.engine.drivers import DailyDriver
+from myquant.engine import AStockETFProfile
+from myquant.engine.cost import CostModel
+from myquant.engine.drivers import DailyDriver
 
 prof = AStockETFProfile.from_instruments(ctx.instruments(), trading_days=ctx.calendar())
 cost = CostModel(spread_ticks=0.5, slippage_ticks=0.5)      # 每边 1 tick + 佣金
@@ -107,9 +107,9 @@ res = drv.run(MyStrategy(), 20240102, 20241231)
 ## 4. 评价
 
 ```python
-from pa.metrics.performance import summary
-from pa.metrics.trades import round_trips, trade_stats
-from pa.metrics.report import write
+from myquant.metrics.performance import summary
+from myquant.metrics.trades import round_trips, trade_stats
+from myquant.metrics.report import write
 
 eq = res.equity.set_index("date")["equity"]
 m  = summary(eq)                    # cagr, ann_return, ann_vol, sharpe, sortino,
@@ -124,13 +124,13 @@ write("report.html", res.equity, trips, {"strategy": "my_strategy"})
 ## 5. 验证 / 抗过拟合
 
 ```python
-from pa.validation.splits import walk_forward_splits, purged_kfold_splits, cpcv_splits
-from pa.validation.overfit import (probabilistic_sharpe, deflated_sharpe,
+from myquant.validation.splits import walk_forward_splits, purged_kfold_splits, cpcv_splits
+from myquant.validation.overfit import (probabilistic_sharpe, deflated_sharpe,
                                    min_track_record_length, probability_of_backtest_overfitting)
-from pa.validation.significance import newey_west_tstat, white_reality_check, spa_test
-from pa.validation.probe import permutation_test, check_lookahead
+from myquant.validation.significance import newey_west_tstat, white_reality_check, spa_test
+from myquant.validation.probe import permutation_test, check_lookahead
 
-from pa.engine.scanner import Scanner
+from myquant.engine.scanner import Scanner
 
 # 参数扫描 → 收益矩阵（PBO 的输入）
 grid = {"fast": [10, 20], "slow": [40, 60]}
@@ -155,10 +155,10 @@ sc = Scanner(ctx, prof, cost, cash=1_000_000.0).scan(
 ## 6. 组合与执行
 
 ```python
-from pa.portfolio.combo import (equal_weights, inverse_vol_weights, erc_weights,
+from myquant.portfolio.combo import (equal_weights, inverse_vol_weights, erc_weights,
                                 correlation_filter, portfolio_returns, diversification_ratio)
-from pa.portfolio.ordersheet import build_order_sheet
-from pa.portfolio.paper import PaperBook, tracking_error
+from myquant.portfolio.ordersheet import build_order_sheet
+from myquant.portfolio.paper import PaperBook, tracking_error
 ```
 
 `build_order_sheet(target_weights, prices, equity, cash, current_qty, available_qty,
@@ -167,10 +167,10 @@ profile, cost)` → 可执行的买卖清单（整手取整、T+1 可用量、�
 ## 7. CLI
 
 ```bash
-python -m pa.cli data status                 # 数据新鲜度
-python -m pa.cli run --code 510300.SH        # 跑一次（内置示例策略）
-python -m pa.cli scan                        # 参数扫描 + 过拟合检验
-python -m pa.cli list                        # 历史运行
+python -m myquant.cli data status                 # 数据新鲜度
+python -m myquant.cli run --code 510300.SH        # 跑一次（内置示例策略）
+python -m myquant.cli scan                        # 参数扫描 + 过拟合检验
+python -m myquant.cli list                        # 历史运行
 ```
 
 ## 8. 注意（踩过的坑）

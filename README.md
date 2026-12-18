@@ -1,6 +1,6 @@
-# pa-framework
+# My Quant
 
-A 股场内 ETF 的**回测 / 验证框架**（纯代码库；**不含数据、不含策略实现**）。
+**My Quant** — A 股场内 ETF 的回测 / 验证框架（纯代码库；**不含数据、不含策略实现**）。
 
 ```
 数据层      AsOfView 前视守卫 · DataContext · 构建/筛选/切分
@@ -32,10 +32,10 @@ export PA_DATA_ROOT=/path/to/your/data
 ## 最小示例
 
 ```python
-from pa.data import DataContext
-from pa.engine import AStockETFProfile
-from pa.engine.cost import CostModel
-from pa.engine.drivers import DailyDriver
+from myquant.data import DataContext
+from myquant.engine import AStockETFProfile
+from myquant.engine.cost import CostModel
+from myquant.engine.drivers import DailyDriver
 
 class AlwaysHold:
     """示例：满仓持有单只 ETF（只是为了展示协议，不是研究结论）。"""
@@ -56,7 +56,7 @@ print(res.rejected.head())        # 拒单明细（原因）
 ## 目录结构
 
 ```
-pa/
+myquant/
 ├── data/         数据层：store / context（AsOfView）/ build / screen / splits
 ├── engine/       回测内核：profile / ledger / order / cost / rules / actions /
 │                 risk / strategy / scanner / parallel / drivers
@@ -89,7 +89,7 @@ pytest -q          # 86 passed（纯单元测试，不依赖数据）
 
 ## 不在本库内
 
-- **策略实现**（只保留 `pa.engine.strategy.Strategy` 协议与 `SampleStrategy` 模板）
+- **策略实现**（只保留 `myquant.engine.strategy.Strategy` 协议与 `SampleStrategy` 模板）
 - **数据**（任何 `.parquet` 都不入库）
 - 研究文档、回测结果、报告
 

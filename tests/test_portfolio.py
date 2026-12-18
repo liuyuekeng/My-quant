@@ -9,12 +9,12 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.engine import AStockETFProfile
-from pa.engine.cost import CostModel
-from pa.portfolio import (build_order_sheet, correlation_filter,
+from myquant.engine import AStockETFProfile
+from myquant.engine.cost import CostModel
+from myquant.portfolio import (build_order_sheet, correlation_filter,
                           diversification_ratio, equal_weights, erc_weights,
                           inverse_vol_weights, portfolio_returns)
-from pa.portfolio.paper import PaperBook, PaperTrade, tracking_error
+from myquant.portfolio.paper import PaperBook, PaperTrade, tracking_error
 
 
 @pytest.fixture()

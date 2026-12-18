@@ -7,8 +7,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.engine import AStockETFProfile, T0PaperProfile
-from pa.engine.ledger import Ledger
+from myquant.engine import AStockETFProfile, T0PaperProfile
+from myquant.engine.ledger import Ledger
 
 D1, D2 = 20240102, 20240103
 CODE = "510300.SH"

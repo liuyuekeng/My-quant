@@ -1,4 +1,4 @@
-"""命令行入口：python -m pa.cli <command>
+"""命令行入口：python -m myquant.cli <command>
 
 设计原则：帮助信息自解释、错误提示可执行、配置错误立即报出。
 """
@@ -34,14 +34,14 @@ class MAStrategy:
 
 
 def _ctx():
-    from pa.data import DataContext
+    from myquant.data import DataContext
     return DataContext.open()
 
 
 def _driver(ctx, cash=1_000_000.0):
-    from pa.engine import AStockETFProfile
-    from pa.engine.cost import CostModel
-    from pa.engine.drivers import DailyDriver
+    from myquant.engine import AStockETFProfile
+    from myquant.engine.cost import CostModel
+    from myquant.engine.drivers import DailyDriver
     prof = AStockETFProfile(trading_days=ctx.calendar())
     return DailyDriver(ctx, prof, CostModel(spread_ticks=0.5, slippage_ticks=0.5),
                        cash=cash, fill_price="open")
@@ -64,10 +64,10 @@ def cmd_data_status(args) -> int:
 
 
 def cmd_run(args) -> int:
-    from pa.metrics.report import write as write_report
-    from pa.metrics.trades import round_trips, trade_stats
-    from pa.metrics.performance import summary
-    from pa import runs
+    from myquant.metrics.report import write as write_report
+    from myquant.metrics.trades import round_trips, trade_stats
+    from myquant.metrics.performance import summary
+    from myquant import runs
 
     ctx = _ctx()
     if args.fast >= args.slow:
@@ -98,21 +98,21 @@ def cmd_run(args) -> int:
 
 
 def cmd_list(args) -> int:
-    from pa import runs
+    from myquant import runs
     df = runs.list_runs()
     if df.empty:
-        print("还没有运行记录。先跑：pa run --code 510300.SH")
+        print("还没有运行记录。先跑：myquant run --code 510300.SH")
         return 0
     print(df.head(args.limit).to_string(index=False))
     return 0
 
 
 def cmd_scan(args) -> int:
-    from pa.engine.scanner import Scanner, peak_fragility, sensitivity_table
-    from pa.engine import AStockETFProfile
-    from pa.engine.cost import CostModel
-    from pa.validation import (deflated_sharpe, probability_of_backtest_overfitting)
-    from pa.validation.registry import TrialRegistry
+    from myquant.engine.scanner import Scanner, peak_fragility, sensitivity_table
+    from myquant.engine import AStockETFProfile
+    from myquant.engine.cost import CostModel
+    from myquant.validation import (deflated_sharpe, probability_of_backtest_overfitting)
+    from myquant.validation.registry import TrialRegistry
 
     ctx = _ctx()
     prof = AStockETFProfile(trading_days=ctx.calendar())
@@ -151,7 +151,7 @@ def cmd_scan(args) -> int:
 
 # ------------------------------------------------------------------ 入口
 def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(prog="pa", description="ETF 策略研究工作台")
+    p = argparse.ArgumentParser(prog="myquant", description="ETF 策略研究工作台")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("data", help="数据相关")

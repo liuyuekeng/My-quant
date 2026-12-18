@@ -8,8 +8,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.engine.risk import StopLossWrapper
-from pa.metrics.risk import stop_slippage
+from myquant.engine.risk import StopLossWrapper
+from myquant.metrics.risk import stop_slippage
 
 
 class FakeFill:
@@ -72,7 +72,7 @@ def test_moving_average_cost_updates():
 
 
 def test_stop_slippage_measures_adverse_fill():
-    from pa.engine.risk import StopRecord
+    from myquant.engine.risk import StopRecord
 
     fills = pd.DataFrame([
         {"code": "X", "date": 20240106, "side": "sell", "price": 3.70, "qty": 1000},

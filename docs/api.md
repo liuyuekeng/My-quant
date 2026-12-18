@@ -1,10 +1,10 @@
 # 接口清单（按模块）
 
-`pa/` 下共 6 层；下面是每层的主要公开接口（签名以源码为准）。
+`myquant/` 下共 6 层；下面是每层的主要公开接口（签名以源码为准）。
 
-## `pa.data` — 数据层
+## `myquant.data` — 数据层
 
-### `pa.data.context`
+### `myquant.data.context`
 
 | 对象 | 说明 |
 |---|---|
@@ -24,12 +24,12 @@
 
 `Instrument` / `LookAheadError` 同模块导出。
 
-### `pa.data.store`
+### `myquant.data.store`
 
 `DATA_ROOT`（可用 `PA_DATA_ROOT` 覆盖）、`RAW / CURATED / META / SNAP`、
 `BAR_COLS`、`DAILY_PARQUET`、`MIN5_PARQUET`、`QUALITY_FILE`、`atomic_write()`。
 
-### `pa.data.screen`
+### `myquant.data.screen`
 
 | 对象 | 说明 |
 |---|---|
@@ -39,20 +39,20 @@
 | `refine_history(res, ctx, min_days, …)` | 对幸存者做真实覆盖校验 |
 | `report(res, …)` / `save(res, path=None)` | 文本报告 / 落盘 |
 
-### `pa.data.build` — 构建流水线
+### `myquant.data.build` — 构建流水线
 
 `build_calendar`、`build_instruments`、`build_adj_factor`、`build_fund_share`、`build_nav`、
 `build_nav_factor`、`build_curated_daily`、`build_curated_min5`、`build_factors_daily`、
 `rebuild_curated`、`make_snapshot`、`check_nav_factor_drift`、`verify_snapshot`、`run_quality`、
 `run_quality_min5`。
 
-### `pa.data.splits` — 份额折算/分红事件识别
+### `myquant.data.splits` — 份额折算/分红事件识别
 
 `Policy`、`detect_price_jumps`、`confirm_with_shares`、`build_factor`、`summarize`。
 
-## `pa.engine` — 回测内核
+## `myquant.engine` — 回测内核
 
-### `pa.engine.profile`
+### `myquant.engine.profile`
 
 | 对象 | 说明 |
 |---|---|
@@ -61,55 +61,55 @@
 | `AStockETFProfile.from_instruments(instruments, trading_days, commission_bp=0.5)` | A 股 ETF 实现（T+1=1、100 份/手、印花税 0）|
 | `T0PaperProfile` | 仅测试用的 T+0 纸面市场 |
 
-### `pa.engine.ledger`
+### `myquant.engine.ledger`
 
 `Ledger(cash, profile)`：`buy` / `sell` / `available` / `qty` / `equity` / `apply_action(s)` /
 `positions` / `fills` / `rejected` / `dividends` / `check_invariant`。lot 级、FIFO 可用性、移动加权成本。
 
-### `pa.engine.order`
+### `myquant.engine.order`
 
 `Order(code, side, qty, kind="market", limit=None, tif=1, tag="")`、`OrderBook`（同一 bar 同一标的一单）、
 `FillResult`、`try_fill(order, bar, profile, cost, prev_close, participation=0.1, mode="touch")`。
 **卖出允许零股；买入必须整手。**
 
-### `pa.engine.cost`
+### `myquant.engine.cost`
 
 `CostModel(spread_ticks=0.5, slippage_ticks=0.5, impact_coef=0.0, extra_slippage_bp=0.0)`：
 `exec_price(...)`（tick 网格、不利方向取整）、`fees(...)`、`total(...)`；`round_trip_cost_bp(tick_bp, commission_bp)`。
 
-### `pa.engine.rules`
+### `myquant.engine.rules`
 
 `Bar(code, date, open, high, low, close, volume, amount)`、`reject_reason(bar, side, profile, prev_close)`
 （停牌 / 涨跌停）、`max_qty_by_liquidity(bar, price, participation)`。
 
-### `pa.engine.actions`
+### `myquant.engine.actions`
 
 `load_actions(calendar)` → `{code: {date: [(kind, ratio, cash_per_share)]}}`（kind = `split` / `dividend`）。
 
-### `pa.engine.strategy`
+### `myquant.engine.strategy`
 
 `Strategy`（Protocol：`name`、`params`、`lookback()`、`param_space()`、`targets(view)`）、
 `derive_param_space(model_cls, n=5)`（从 pydantic 模型推导参数网格）、`SampleStrategy`（示例）。
 
-### `pa.engine.drivers`
+### `myquant.engine.drivers`
 
 | 对象 | 说明 |
 |---|---|
 | `DailyDriver(ctx, profile, cost=None, cash=1e6, participation=0.1, fill_price="open", fill_mode="touch", share_cache=None)` | 日频驱动 |
 | `.run(strategy, start, end) → BacktestResult` | `equity / fills / rejected / turnover / fees` |
 | `IntradayDriver(ctx, profile, cost=None, code=…, base_qty=0, participation=0.1, no_new_after=1430, stop_model="trigger", …)` | 日内 BaseHold-T 驱动 |
-| `StopOrder` | 触价单（在 `pa.engine.drivers.intraday`） |
+| `StopOrder` | 触价单（在 `myquant.engine.drivers.intraday`） |
 
-### `pa.engine.scanner`
+### `myquant.engine.scanner`
 
 `Scanner(ctx, profile, cost, cash, fill_price).scan(factory, grid, start, end, workers=1) → ScanResult`
 （`returns` T×N、`metrics`、`grid`）；`expand_grid`、`sensitivity_table`、`peak_fragility`。
 
-### `pa.engine.risk`
+### `myquant.engine.risk`
 
 `StopLossWrapper`（策略层止损/止盈）、`StopRecord`。
 
-## `pa.metrics` — 评价
+## `myquant.metrics` — 评价
 
 - `performance`：`to_returns`、`ann_return`、`cagr`、`ann_vol`、`sharpe`、`downside_vol`、`sortino`、
   `drawdown_series`、`max_drawdown`、`max_drawdown_duration`、`calmar`、`ulcer`、`var_cvar`、`summary`
@@ -118,7 +118,7 @@
 - `risk`：`stop_slippage`
 - `report`：`render`、`write(path, equity, trades=None, meta=None)`（自包含 HTML/SVG）
 
-## `pa.validation` — 验证
+## `myquant.validation` — 验证
 
 | 模块 | 接口 |
 |---|---|
@@ -129,17 +129,17 @@
 | `intraday_checks` | `cost_stress`、`cost_verdict`、`beta_leakage`、`capture_gate`、`daily_gate` |
 | `registry` | `TrialRegistry`、`config_hash` |
 
-## `pa.portfolio` — 组合与执行
+## `myquant.portfolio` — 组合与执行
 
 - `combo`：`equal_weights`、`inverse_vol_weights`、`erc_weights`、`correlation_filter`、
   `portfolio_returns`、`diversification_ratio`
 - `ordersheet`：`build_order_sheet(target_weights, prices, equity, cash, current_qty, available_qty, profile, cost, min_trade_notional=0.0)`、`OrderSheet`
 - `paper`：`PaperBook`、`PaperTrade`、`tracking_error`
 
-## `pa.runs`
+## `myquant.runs`
 
 `new_run_id`、`save`、`load`、`list_runs`（落盘 `runs/<run_id>/{equity,trades,meta}`）。
 
-## `pa.cli`
+## `myquant.cli`
 
-`python -m pa.cli {data status | run | scan | list}`。
+`python -m myquant.cli {data status | run | scan | list}`。

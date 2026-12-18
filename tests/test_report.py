@@ -9,8 +9,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.metrics.report import render
-from pa.metrics.trades import round_trips, trade_stats
+from myquant.metrics.report import render
+from myquant.metrics.trades import round_trips, trade_stats
 
 
 @pytest.fixture()

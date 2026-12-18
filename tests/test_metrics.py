@@ -9,7 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.metrics import performance as P
+from myquant.metrics import performance as P
 
 
 def test_to_returns():

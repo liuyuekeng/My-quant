@@ -6,9 +6,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.engine import AStockETFProfile
-from pa.engine.cost import CostModel, align, round_trip_cost_bp
-from pa.engine.rules import Bar, max_qty_by_liquidity, reject_reason
+from myquant.engine import AStockETFProfile
+from myquant.engine.cost import CostModel, align, round_trip_cost_bp
+from myquant.engine.rules import Bar, max_qty_by_liquidity, reject_reason
 
 P = AStockETFProfile()
 CODE = "510300.SH"

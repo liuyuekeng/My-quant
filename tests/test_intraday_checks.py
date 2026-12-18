@@ -9,7 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.validation.intraday_checks import (beta_leakage, capture_gate,
+from myquant.validation.intraday_checks import (beta_leakage, capture_gate,
                                            cost_verdict, cost_stress)
 
 

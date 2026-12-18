@@ -8,7 +8,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from pa.data.splits import (Policy, build_factor, confirm_with_shares,
+from myquant.data.splits import (Policy, build_factor, confirm_with_shares,
                             detect_price_jumps, summarize)
 
 CAL = [20240102, 20240103, 20240104, 20240105, 20240108, 20240109,
