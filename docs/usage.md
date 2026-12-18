@@ -28,6 +28,9 @@ ctx = DataContext.open()                # 缺 curated 会抛 FileNotFoundError
 class MyStrategy:
     name = "my_strategy"                     # 名字
 
+    def __init__(self, fast: int = 10, slow: int = 30):
+        self.fast, self.slow = fast, slow
+
     def lookback(self) -> int:               # 声明窗口：最近 N 个交易日（含 as_of）
         return 60
 
@@ -46,7 +49,7 @@ class MyStrategy:
 | `view.as_of` | 当日 `YYYYMMDD`（只能看到 ≤ 它） |
 | `view.history_start` | lookback 允许的最早日期（未声明则为 `None`） |
 | `view.bars(code, freq="day", start, end)` | 行情（`end` 必须 ≤ as_of，越界抛 `LookAheadError`；早于 lookback 窗口抛 `HistoryLimitError`） |
-| `view.universe()` | 当日有 bar 的标的（PIT 安全） |
+| `view.universe()` | 当日有 bar 且 `tradable` 的标的（PIT 安全） |
 | `view.universe_prev()` | 前一交易日 |
 | `view.factor(name)` | `amt60` / `amp60`（滚动，因果） |
 | `view.factor_frame(name, start, code)` | 因子时间序列 |
@@ -165,7 +168,7 @@ from myquant.portfolio.paper import PaperBook, tracking_error
 ```
 
 `build_order_sheet(target_weights, prices, equity, cash, current_qty, available_qty,
-profile, cost)` → 可执行的买卖清单（整手取整、T+1 可用量、现金约束、**先卖后买**）。
+profile, cost)` → 可执行的买卖清单（整手取整、可用量约束、现金约束、**先卖后买**）。
 
 ## 7. CLI
 
@@ -189,3 +192,4 @@ python -m myquant.cli list                        # 历史运行
 7. **`adj_*` 用今天的因子算的** → 含未来拆分信息（重述）；幸存者也无法从数据里还原。
 8. `summary()` 年化基准 `PPY=252`，A 股常用 242。
 9. 无数据时 `DataContext.open()` 直接报错（不静默返回空表）。
+10. A 股 ETF 不全是 T+1：`instruments.settlement_lag=0` 表示 T+0（债券/黄金/跨境/货币/商品期货 ETF），缺省按 T+1。

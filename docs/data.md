@@ -41,7 +41,7 @@ export MYQUANT_DATA_ROOT=/data/my-etf-data
 | `meta/instruments.parquet` | **必需** | 标的元数据（`price_tick` / `limit_pct` / `list_day`） |
 | `curated/bars_daily/` | **必需** | 日线行情（回测主表） |
 | `meta/nav_adj.parquet` | 强烈建议 | 分红 / 份额折算 → 公司行为（否则除权日净值假跌） |
-| `curated/bars_min5/` | 日内才需要 | 5 分钟行情 |
+| `curated/bars_min5/` | 日内才需要 | 5 分钟行情（`tradable` 以日线为准） |
 | `curated/factors_daily.parquet` | 筛选才需要 | `amp60` / `amt60` / `tick_bp` |
 | `meta/nav_factor.parquet` | 构建时用 | NAV 复权因子（`build_nav_factor`） |
 | `raw/` | 构建时用 | 原始数据 |
@@ -100,7 +100,8 @@ export MYQUANT_DATA_ROOT=/data/my-etf-data
 
 ### `curated/bars_min5/year=YYYY.parquet`
 
-同 `bars_daily`，但用 `ts`（5 分钟 timestamp）做主键、按年分区。
+包含 `date`、价格/成交量、`total_factor` 与 `adj_*` 列，按 `ts`（5 分钟 timestamp）排序、按年分区；
+不产出 `nav_factor`、`split_mult`、`adj_factor` 与 `tradable`。日内检查的 `tradable` 取日线。
 
 ### `curated/factors_daily.parquet`
 
@@ -207,8 +208,8 @@ DataContext.open_snapshot("snap-20261210")   # 校验指纹并打开快照自己
 | `adj_*` | 用**今天的**复权因子算 → 历史价里含以后才发生的拆分信息（重述） |
 | `instruments` 的 `amt60`/`amp60`/`px` | **最新快照** —— 历史任何一天用它 = 前视 |
 | 标的池 | 通常是**今天还在**的标的 → 幸存者偏差（退市的不在） |
-| `universe(as_of)` | 当日有 bar 的标的（**这一项是 PIT 安全的**） |
-| `AsOfView` | `end > as_of` 抛 `LookAheadError`，但**只对走 view 的调用生效** |
+| `universe(as_of)` | 当日有 bar 且 `tradable` 的标的（**这一项是 PIT 安全的**） |
+| `AsOfView` | `end > as_of` 抛 `LookAheadError`；超过 `lookback` 窗口的历史抛 `HistoryLimitError`，但**只对走 view 的调用生效** |
 
 严格的"无前视"需要 **point-in-time 原始数据**（当时的复权因子、退市名单、成分），
 本框架不提供；只能靠纪律 + 探针（`myquant.validation.probe`）降风险。

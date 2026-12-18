@@ -14,7 +14,7 @@
 | `ctx.instruments() → DataFrame` | 标的元数据 |
 | `ctx.instrument(code) → Instrument` | 单只（`code/symbol/price_tick/list_day`） |
 | `ctx.bars(code=None, freq="day", start=None, end=None) → DataFrame` | 行情（**不截断**） |
-| `ctx.universe(date) → list[str]` | 当日有 bar 的标的（PIT 安全） |
+| `ctx.universe(date) → list[str]` | 当日有 bar 且 `tradable` 的标的（PIT 安全） |
 | `ctx.factor(name, as_of, start=None) → Series` | `amt60` / `amp60`（滚动） |
 | `ctx.factor_frame(start=None, end=None, code=None) → DataFrame` | 读取 `factors_daily` |
 | `ctx.asof(date, lookback=None) → AsOfView` | **截断视图**；可声明历史窗口 |
@@ -69,7 +69,7 @@
 ### `myquant.engine.order`
 
 `Order(code, side, qty, kind="market", limit=None, tif=1, tag="")`、`OrderBook`（同一 bar 同一标的一单）、
-`FillResult`、`try_fill(order, bar, profile, cost, prev_close, participation=0.1, mode="touch")`。
+`FillResult`、`try_fill(order, bar, profile, cost, prev_close, participation=0.1, mode="touch", fill_price="open")`。
 **卖出允许零股；买入必须整手。**
 
 ### `myquant.engine.cost`
@@ -79,12 +79,12 @@
 
 ### `myquant.engine.rules`
 
-`Bar(code, date, open, high, low, close, volume, amount)`、`reject_reason(bar, side, profile, prev_close)`
-（停牌 / 涨跌停）、`max_qty_by_liquidity(bar, price, participation)`。
+`Bar(code, date, open, high, low, close, volume, amount, tradable=True)`、`reject_reason(bar, side, profile, prev_close)`
+（停牌 / 不可交易 / 涨跌停）、`max_qty_by_liquidity(bar, price, participation)`。
 
 ### `myquant.engine.actions`
 
-`load_actions(calendar)` → `{code: {date: [(kind, ratio, cash_per_share)]}}`（kind = `split` / `dividend`）。
+`load_actions(calendar, paths=None)` → `{code: {date: [(kind, ratio, cash_per_share)]}}`（kind = `split` / `dividend`）。
 
 ### `myquant.engine.strategy`
 
@@ -138,8 +138,8 @@
 
 ## `myquant.runs`
 
-`new_run_id`、`save`、`load`、`list_runs`（落盘 `runs/<run_id>/{equity,trades,meta}`；CLI 的 meta 含 `data_root`、`snapshot`、`config_hash`、`commit`）。
+`new_run_id`、`save`、`load`、`list_runs`（落盘 `runs/<run_id>/{equity,trades,meta}`；CLI 的 meta 含 `data_root`、`snapshot`、`config`、`config_hash`、`commit`、`generated_at`）。
 
 ## `myquant.cli`
 
-`python -m myquant.cli {data status | run | scan | list}`。
+`python -m myquant.cli {data status | run | scan | list}`；`run`/`scan` 支持 `--snapshot <id>`。

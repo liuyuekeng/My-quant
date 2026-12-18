@@ -4,10 +4,10 @@
 
 ```
 数据层      AsOfView 前视守卫 · DataContext · 构建/筛选/切分
-回测引擎    lot 级账本 · T+1 · tick 网格成本 · 涨跌停/停牌/参与率 · 双驱动
+回测引擎    lot 级账本 · T+0/T+1 · tick 网格成本 · 涨跌停/停牌/参与率 · 双驱动
 评价       绩效指标 · 按笔统计 · 月表 · 自包含 HTML 报告
 验证       切分（WF/PurgedKF/CPCV）· 过拟合（PSR/DSR/PBO）· 显著性 · 前视探针 · 试验台账
-组合执行   权重方案 · 下单清单（整手/T+1/现金约束）· 纸面跟踪
+组合执行   权重方案 · 下单清单（整手/可用量/现金约束）· 纸面跟踪
 ```
 
 ## 安装
@@ -66,7 +66,7 @@ myquant/
 ├── cli.py        命令行（data status / run / scan / list）
 ├── runs.py       运行存档
 └── screen_policies.py  筛选政策的集中声明
-tests/            86 个单元测试（不需要数据）
+tests/            基于合成数据的单元/回归测试（不需要真实数据）
 docs/             usage.md · data.md · api.md
 ```
 
@@ -84,7 +84,7 @@ docs/             usage.md · data.md · api.md
 pytest -q          # 纯单元测试，不依赖真实数据；empyrical 为可选交叉验证依赖
 ```
 
-需要真实数据的测试（`asof`、`golden`、`snapshot`、`probe`、`validation`）未随库分发，
+`tests/` 自带合成数据回归测试；真实行情/完整数据上的集成测试未随库分发，
 在接好数据后可自行按同样方式补充。
 
 ## 不在本库内
