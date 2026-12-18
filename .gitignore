@@ -1,12 +1,12 @@
 # data / artifacts (never commit)
-data/
+/data/
 *.parquet
 *.duckdb
 *.db
-runs/
-reports/
-logs/
-snapshots/
+/runs/
+/reports/
+/logs/
+/snapshots/
 
 # env / secrets
 .env
