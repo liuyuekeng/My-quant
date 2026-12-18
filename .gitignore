@@ -1,0 +1,31 @@
+# data / artifacts (never commit)
+data/
+*.parquet
+*.duckdb
+*.db
+runs/
+reports/
+logs/
+snapshots/
+
+# env / secrets
+.env
+.env.*
+*.key
+*.pem
+
+# python
+__pycache__/
+*.py[cod]
+.venv*/
+.uv-cache/
+.uv-python/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
+
+# os
+.DS_Store
