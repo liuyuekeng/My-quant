@@ -33,6 +33,10 @@
 export MYQUANT_DATA_ROOT=/data/my-etf-data
 ```
 
+`DataContext` 默认按 code 缓存日线（最多 256 个 code；`0` 关闭、`None` 不设上限）；这只是读取优化，不会放宽
+`AsOfView` 的 `as_of`/`lookback` 边界。live 数据重建后调用 `ctx.clear_cache()` 或重新打开，
+或直接使用不可变快照。
+
 ## 必需 / 可选
 
 | 文件 | 必需性 | 用途 |

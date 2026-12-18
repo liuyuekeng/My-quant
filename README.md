@@ -67,6 +67,7 @@ myquant/
 ├── runs.py       运行存档
 └── screen_policies.py  筛选政策的集中声明
 tests/            基于合成数据的单元/回归测试（不需要真实数据）
+benchmarks/       读取缓存基准（python -m benchmarks.read_cache）
 docs/             usage.md · data.md · api.md
 ```
 

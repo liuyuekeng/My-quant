@@ -8,8 +8,8 @@
 
 | 对象 | 说明 |
 |---|---|
-| `DataContext.open(root=None)` | 打开默认数据根（`MYQUANT_DATA_ROOT`，兼容 `PA_DATA_ROOT`）；缺 curated 抛 `FileNotFoundError` |
-| `DataContext.open_snapshot(snapshot_id, root=None)` | 校验指纹并打开快照自己的 `data/` 数据树；`ctx.snapshot_id` 记录快照 ID |
+| `DataContext.open(root=None, max_cached_codes=256)` | 打开默认数据根（`MYQUANT_DATA_ROOT`，兼容 `PA_DATA_ROOT`）；缺 curated 抛 `FileNotFoundError`；默认缓存 256 个 code 的日线（`0` 关闭，`None` 不设上限） |
+| `DataContext.open_snapshot(snapshot_id, root=None, max_cached_codes=256)` | 校验指纹并打开快照自己的 `data/` 数据树；`ctx.snapshot_id` 记录快照 ID |
 | `ctx.calendar() → list[int]` | 交易日 |
 | `ctx.instruments() → DataFrame` | 标的元数据 |
 | `ctx.instrument(code) → Instrument` | 单只（`code/symbol/price_tick/list_day`） |
@@ -18,6 +18,8 @@
 | `ctx.factor(name, as_of, start=None) → Series` | `amt60` / `amp60`（滚动） |
 | `ctx.factor_frame(start=None, end=None, code=None) → DataFrame` | 读取 `factors_daily` |
 | `ctx.asof(date, lookback=None) → AsOfView` | **截断视图**；可声明历史窗口 |
+| `ctx.cache_info()` | 日线缓存统计（命中/未命中/已缓存 code 数） |
+| `ctx.clear_cache()` | 清空 bar/元数据缓存；live 数据重建后调用 |
 
 **`AsOfView`**：`as_of`、`history_start`、`with_lookback()`、`bars()`、`universe()`、`universe_prev()`、`factor()`、`factor_frame()`、
 `calendar()`、`tick_bp(code, price)`。请求 `end > as_of` 抛 `LookAheadError`；请求声明的 `lookback` 窗口之前的数据抛 `HistoryLimitError`。

@@ -8,8 +8,11 @@
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
+from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
+from threading import RLock
 from typing import Sequence
 
 import pandas as pd
@@ -41,14 +44,22 @@ class Instrument:
 
 
 class DataContext:
-    """只读数据上下文。线程安全（每次查询独立读 parquet）。
+    """只读数据上下文。日线按 code 缓存，其他频率仍按查询读取。
 
     All paths come from an injected :class:`DataPaths`; passing ``root`` opens
     another data root, and ``open_snapshot`` opens the immutable tree stored in
     a snapshot rather than silently reading the current data.
+
+    The cache is scoped to this object (one data root or one snapshot), so it
+    can be shared safely across parameter scans.  The strategy-facing
+    :class:`AsOfView` still applies ``as_of`` and ``lookback`` slicing after
+    reading from the cache; caching never widens the visible history.
     """
 
-    def __init__(self, root: str | Path | DataPaths | None = None) -> None:
+    def __init__(self, root: str | Path | DataPaths | None = None, *,
+                 max_cached_codes: int | None = 256) -> None:
+        if max_cached_codes is not None and int(max_cached_codes) < 0:
+            raise ValueError("max_cached_codes 必须为非负整数或 None")
         if isinstance(root, DataPaths):
             self.paths = root
         elif root is not None:
@@ -59,8 +70,14 @@ class DataContext:
         self._min5 = self.paths.min5
         self._meta = self.paths.meta
         self.snapshot_id: str | None = None
+        self.max_cached_codes = (None if max_cached_codes is None
+                                 else int(max_cached_codes))
         self._cal: list[int] | None = None
         self._instruments: pd.DataFrame | None = None
+        self._bar_cache: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
+        self._bar_cache_hits = 0
+        self._bar_cache_misses = 0
+        self._cache_lock = RLock()
 
     @property
     def root(self) -> Path:
@@ -68,15 +85,17 @@ class DataContext:
 
     # ---------------- 打开 ----------------
     @classmethod
-    def open(cls, root: str | Path | DataPaths | None = None) -> "DataContext":
-        ctx = cls(root)
+    def open(cls, root: str | Path | DataPaths | None = None, *,
+             max_cached_codes: int | None = 256) -> "DataContext":
+        ctx = cls(root, max_cached_codes=max_cached_codes)
         if not ctx._daily.exists():
             raise FileNotFoundError(f"curated 数据不存在：{ctx._daily}，先跑 build_curated")
         return ctx
 
     @classmethod
     def open_snapshot(cls, snapshot_id: str,
-                      root: str | Path | DataPaths | None = None) -> "DataContext":
+                      root: str | Path | DataPaths | None = None, *,
+                      max_cached_codes: int | None = 256) -> "DataContext":
         """打开某个不可变快照的完整数据副本，而不是当前数据。"""
         from .build import verify_snapshot
 
@@ -90,9 +109,27 @@ class DataContext:
         snap = base.snapshot_paths(snapshot_id)
         if not snap.daily.exists():
             raise FileNotFoundError(f"快照 {snapshot_id} 缺少数据目录：{snap.daily}")
-        ctx = cls(snap)
+        ctx = cls(snap, max_cached_codes=max_cached_codes)
         ctx.snapshot_id = snapshot_id
         return ctx
+
+    # ---------------- 缓存 ----------------
+    def cache_info(self) -> dict[str, int | None]:
+        """Expose cache counters for benchmarks and diagnostics."""
+        with self._cache_lock:
+            return {"cached_codes": len(self._bar_cache),
+                    "max_cached_codes": self.max_cached_codes,
+                    "hits": self._bar_cache_hits,
+                    "misses": self._bar_cache_misses}
+
+    def clear_cache(self) -> None:
+        """Drop cached bars and metadata after the live data root is rebuilt."""
+        with self._cache_lock:
+            self._bar_cache.clear()
+            self._bar_cache_hits = 0
+            self._bar_cache_misses = 0
+        self._cal = None
+        self._instruments = None
 
     # ---------------- 元数据 ----------------
     def calendar(self) -> list[int]:
@@ -113,17 +150,17 @@ class DataContext:
                           list_day=int(row["list_day"]) if pd.notna(row.get("list_day")) else None)
 
     def prev_trading_day(self, date: int) -> int | None:
-        cal = [d for d in self.calendar() if d < date]
-        return cal[-1] if cal else None
+        cal = self.calendar()
+        idx = bisect_left(cal, int(date))
+        return cal[idx - 1] if idx > 0 else None
 
     # ---------------- 行情 ----------------
     def _dataset(self, freq: str):
         path = self._daily if freq == "day" else self._min5
         return ds.dataset(path, format="parquet", partitioning="hive")
 
-    def bars(self, code: str | Sequence[str] | None = None, freq: str = "day",
-             start: int | None = None, end: int | None = None) -> pd.DataFrame:
-        """读取行情。**不截断**——策略请改走 AsOfView。"""
+    def _read_bars(self, code, freq: str, start: int | None,
+                   end: int | None) -> pd.DataFrame:
         col = "ts" if freq == "min5" else "date"
         cond = None
         if isinstance(code, str):
@@ -141,6 +178,63 @@ class DataContext:
         if df.empty:
             return df
         return df.sort_values([col, "code"]).reset_index(drop=True)
+
+    @staticmethod
+    def _filter_bars(df: pd.DataFrame, start: int | None,
+                     end: int | None) -> pd.DataFrame:
+        if df.empty:
+            return df.copy()
+        if start is None and end is None:
+            return df.copy().reset_index(drop=True)
+        mask = pd.Series(True, index=df.index)
+        if start is not None:
+            mask &= df["date"] >= int(start)
+        if end is not None:
+            mask &= df["date"] <= int(end)
+        return df.loc[mask].copy().reset_index(drop=True)
+
+    def _full_bars(self, freq: str, code: str) -> pd.DataFrame:
+        key = (freq, str(code))
+        with self._cache_lock:
+            cached = self._bar_cache.get(key)
+            if cached is not None:
+                self._bar_cache.move_to_end(key)
+                self._bar_cache_hits += 1
+                return cached
+            self._bar_cache_misses += 1
+        df = self._read_bars(code, freq, None, None)
+        with self._cache_lock:
+            cached = self._bar_cache.get(key)
+            if cached is not None:
+                self._bar_cache.move_to_end(key)
+                return cached
+            if self.max_cached_codes != 0:
+                self._bar_cache[key] = df
+                if self.max_cached_codes is not None:
+                    while len(self._bar_cache) > self.max_cached_codes:
+                        self._bar_cache.popitem(last=False)
+            return df
+
+    def bars(self, code: str | Sequence[str] | None = None, freq: str = "day",
+             start: int | None = None, end: int | None = None) -> pd.DataFrame:
+        """读取行情。**不截断**——策略请改走 AsOfView。
+
+        Daily bars are cached per code; a scan shares one DataContext and
+        therefore one cache.  Other frequencies keep the direct parquet path.
+        """
+        if self.max_cached_codes != 0 and freq == "day" and code is not None:
+            if isinstance(code, str):
+                codes = [code]
+            else:
+                codes = list(dict.fromkeys(str(c) for c in code))
+            if codes:
+                frames = [self._filter_bars(self._full_bars("day", c), start, end)
+                          for c in codes]
+                if len(frames) == 1:
+                    return frames[0]
+                return (pd.concat(frames, ignore_index=True)
+                        .sort_values(["date", "code"]).reset_index(drop=True))
+        return self._read_bars(code, freq, start, end)
 
     # ---------------- 池子 ----------------
     def universe(self, date: int) -> list[str]:
@@ -191,9 +285,12 @@ class DataContext:
 
     # ---------------- 截断视图 ----------------
     def asof(self, date: int, lookback: int | None = None) -> "AsOfView":
-        if date not in self.calendar():
+        cal = self.calendar()
+        value = int(date)
+        idx = bisect_left(cal, value)
+        if idx == len(cal) or cal[idx] != value:
             raise ValueError(f"{date} 不是交易日")
-        return AsOfView(self, int(date), lookback=lookback)
+        return AsOfView(self, value, lookback=lookback)
 
 
 class AsOfView:
@@ -206,9 +303,10 @@ class AsOfView:
         if self.lookback is None:
             self._history_start: int | None = None
         else:
-            cal = [d for d in self._ctx.calendar() if d <= self.as_of]
-            if self.lookback > 0 and cal:
-                self._history_start = cal[max(0, len(cal) - self.lookback)]
+            cal = self._ctx.calendar()
+            pos = bisect_right(cal, self.as_of)
+            if self.lookback > 0 and pos:
+                self._history_start = cal[max(0, pos - self.lookback)]
             else:
                 self._history_start = self.as_of
 

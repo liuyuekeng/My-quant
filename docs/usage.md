@@ -20,6 +20,11 @@ from myquant.data import DataContext
 ctx = DataContext.open()                # 缺 curated 会抛 FileNotFoundError
 ```
 
+`DataContext` 默认按 code 缓存日线（最多 256 个 code；`0` 关闭、`None` 不设上限），同一对象内的参数扫描会共享
+这份缓存；`AsOfView` 的 `as_of`/`lookback` 限制仍在内存切片阶段生效。数据根重建后调用
+`ctx.clear_cache()` 或重新打开；`min5` 目前不走这份缓存。可用 `python -m benchmarks.read_cache`
+复现基准。
+
 ## 2. 写一个策略
 
 框架只要求一个**鸭子类型**（`myquant/engine/strategy.py::Strategy`）：
