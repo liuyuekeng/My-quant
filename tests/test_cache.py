@@ -78,3 +78,11 @@ def test_multi_code_bars_and_lru_eviction(data_root):
     ctx.bars("X")                          # evicts Y and re-reads X
     info = ctx.cache_info()
     assert info["misses"] == 3 and info["hits"] == 0 and info["cached_codes"] == 1
+
+
+def test_searchsorted_boundary_slices(data_root):
+    ctx = DataContext.open(data_root)
+    assert ctx.bars("X", start=20240103, end=20240103)["date"].tolist() == [20240103]
+    assert ctx.bars("X", start=20240105, end=20240104).empty
+    assert ctx.bars("X", start=20240102, end=20240106)["date"].tolist() == DATES
+    assert ctx.bars("X", start=20240106).empty

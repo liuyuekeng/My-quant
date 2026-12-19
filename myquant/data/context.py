@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import RLock
 from typing import Sequence
 
+import numpy as np
 import pandas as pd
 import pyarrow.dataset as ds
 
@@ -28,6 +29,12 @@ class LookAheadError(RuntimeError):
 
 class HistoryLimitError(RuntimeError):
     """请求了策略声明的 lookback 窗口之前的历史数据。"""
+
+
+@dataclass(frozen=True)
+class _BarCacheEntry:
+    frame: pd.DataFrame
+    dates: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -74,7 +81,7 @@ class DataContext:
                                  else int(max_cached_codes))
         self._cal: list[int] | None = None
         self._instruments: pd.DataFrame | None = None
-        self._bar_cache: OrderedDict[tuple[str, str], pd.DataFrame] = OrderedDict()
+        self._bar_cache: OrderedDict[tuple[str, str], _BarCacheEntry] = OrderedDict()
         self._bar_cache_hits = 0
         self._bar_cache_misses = 0
         self._cache_lock = RLock()
@@ -180,20 +187,21 @@ class DataContext:
         return df.sort_values([col, "code"]).reset_index(drop=True)
 
     @staticmethod
-    def _filter_bars(df: pd.DataFrame, start: int | None,
+    def _filter_bars(entry: _BarCacheEntry, start: int | None,
                      end: int | None) -> pd.DataFrame:
+        df = entry.frame
         if df.empty:
             return df.copy()
-        if start is None and end is None:
-            return df.copy().reset_index(drop=True)
-        mask = pd.Series(True, index=df.index)
-        if start is not None:
-            mask &= df["date"] >= int(start)
-        if end is not None:
-            mask &= df["date"] <= int(end)
-        return df.loc[mask].copy().reset_index(drop=True)
+        dates = entry.dates
+        lo = 0 if start is None else int(np.searchsorted(
+            dates, int(start), side="left"))
+        hi = len(dates) if end is None else int(np.searchsorted(
+            dates, int(end), side="right"))
+        if hi <= lo:
+            return df.iloc[0:0].copy().reset_index(drop=True)
+        return df.iloc[lo:hi].copy().reset_index(drop=True)
 
-    def _full_bars(self, freq: str, code: str) -> pd.DataFrame:
+    def _full_bars(self, freq: str, code: str) -> _BarCacheEntry:
         key = (freq, str(code))
         with self._cache_lock:
             cached = self._bar_cache.get(key)
@@ -203,17 +211,21 @@ class DataContext:
                 return cached
             self._bar_cache_misses += 1
         df = self._read_bars(code, freq, None, None)
+        dates = (np.asarray(df["date"], dtype=np.int64)
+                 if "date" in df.columns else np.empty(0, dtype=np.int64))
+        dates.flags.writeable = False
+        entry = _BarCacheEntry(frame=df, dates=dates)
         with self._cache_lock:
             cached = self._bar_cache.get(key)
             if cached is not None:
                 self._bar_cache.move_to_end(key)
                 return cached
             if self.max_cached_codes != 0:
-                self._bar_cache[key] = df
+                self._bar_cache[key] = entry
                 if self.max_cached_codes is not None:
                     while len(self._bar_cache) > self.max_cached_codes:
                         self._bar_cache.popitem(last=False)
-            return df
+            return entry
 
     def bars(self, code: str | Sequence[str] | None = None, freq: str = "day",
              start: int | None = None, end: int | None = None) -> pd.DataFrame:
